@@ -28,6 +28,17 @@ def notify_failure(context):
     failed = f"Dane mieszkań z dnia {data_uruchomienia} nie zostały załadowane. Powód: {reason}"
     send_telegram(failed)
 
+def get_apartment_ids(articles):
+    ids = set()
+    for article in articles:
+        link_tag = article.find('a')
+        if not link_tag:
+            continue
+        href = link_tag.get('href', '')
+        if '-ID' in href:
+            ids.add(href.split('-ID')[-1])
+    return ids
+
 @dag(
     schedule_interval="@daily",
     start_date=datetime(2025, 1, 1),
@@ -47,7 +58,9 @@ def apartment_scrapper():
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
                 "Accept-Language": "pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7"
         }
-        for num in range(1, 2):
+
+        page = 1
+        for num in range(1, 999):
             url = f"https://www.otodom.pl/pl/wyniki/sprzedaz/mieszkanie/slaskie/katowice/katowice/katowice?limit=72&page={num}"
             
             result = requests.get(url, headers=headers)
