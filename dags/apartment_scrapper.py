@@ -19,7 +19,8 @@ def send_telegram(text):
 
 def notify_success(context):
     data_uruchomienia = context["ts"]
-    success = f"Dane mieszkań z dnia {data_uruchomienia} zostały załadowane"
+    liczba_ofert = context['ti'].xcom_pull(task_ids="extract_data", key="offer_count")
+    success = f"Dane mieszkań z dnia {data_uruchomienia} zostały załadowane. Liczba ofert: {liczba_ofert}"
     send_telegram(success)
 
 def notify_failure(context):
@@ -51,24 +52,37 @@ def get_apartment_ids(articles):
 
 def apartment_scrapper():
     @task
-    def extract_data():
+    def extract_data(**kwargs):
         logging.info("Start")
         lista_mieszkan = []
         headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
                 "Accept-Language": "pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7"
         }
-
         page = 1
-        for num in range(1, 999):
-            url = f"https://www.otodom.pl/pl/wyniki/sprzedaz/mieszkanie/slaskie/katowice/katowice/katowice?limit=72&page={num}"
-            
-            result = requests.get(url, headers=headers)
-
+        MAX_PAGES = 150
+        seen_ids = set()
+        while page <= MAX_PAGES:
+            time.sleep(5)
+            url = f"https://www.otodom.pl/pl/wyniki/sprzedaz/mieszkanie/slaskie/katowice/katowice/katowice?limit=72&page={page}"
+            result = requests.get(url, headers=headers, timeout=10)
+            result.raise_for_status()
             doc = BeautifulSoup(result.content, "html.parser")
+            oferty = doc.find_all('article')
+            id_strony = get_apartment_ids(oferty)
 
-            lista_mieszkan.extend(doc.find_all('article'))
-        logging.info(f"Znaleziono {len(lista_mieszkan)} ofert na stronie.")
+            nowe_id = id_strony - seen_ids
+            if not nowe_id:
+                break
+            logging.info(f"Strona {page}: {len(nowe_id)} nowych ofert.")
+            lista_mieszkan.extend(oferty)
+            seen_ids.update(id_strony)
+            page += 1
+        else:
+            logging.warning(f"Osiągnięto limit MAX_PAGES={MAX_PAGES}, nie wszystkie strony mogły zostać pobrane.")
+ 
+        logging.info(f"Znaleziono {len(lista_mieszkan)} ofert.")
+        kwargs['ti'].xcom_push(key="offer_count", value=len(seen_ids))
         return [str(x) for x in lista_mieszkan]
 
     @task

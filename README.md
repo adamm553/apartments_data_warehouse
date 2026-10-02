@@ -1,0 +1,111 @@
+# Apartments Data Warehouse
+
+Pipeline ETL, który codziennie pobiera ogłoszenia sprzedaży mieszkań w Katowicach z serwisu Otodom, czyści je i przechowuje z pełną historią zmian. Projekt zbudowany w Apache Airflow w architekturze medalionowej (bronze → silver → gold).
+
+## Architektura
+
+```
+Otodom (HTML)
+   │  extract_data        scraping kolejnych stron wyników
+   ▼
+transform_data            parsowanie ofert, deduplikacja
+   │
+   ▼
+apartments_bronze         surowe dane, codzienny snapshot          [load_data]
+   │
+   ▼
+stg_apartments            oczyszczony snapshot z bieżącego dnia     [create_staging_table]
+   │
+   ▼
+apartments_silver         historia ofert (SCD typu 2)               [process_silver_layer]
+   │
+   ▼
+gold_new_offers_by_district   raport: nowe oferty per dzielnica i dzień   [process_gold_layer]
+```
+
+Po zakończeniu DAG-a wysyłane jest powiadomienie na Telegram (sukces z liczbą pobranych ofert albo porażka z powodem).
+
+## Stack
+
+| Element | Technologia |
+|---|---|
+| Orkiestracja | Apache Airflow 2.10 (Docker Compose, CeleryExecutor) |
+| Baza danych | PostgreSQL w chmurze ([Neon](https://neon.com)) |
+| Scraping | `requests`, `BeautifulSoup` |
+| Transformacje | `pandas` (staging), SQL (silver, gold) |
+| Powiadomienia | Telegram Bot API |
+
+## Model danych
+
+### `apartments_bronze`
+Codzienny snapshot ofert w surowej postaci (wszystkie kolumny jako tekst).
+- Klucz unikalny: `(bk, data_dodania)`. Ponowne uruchomienie tego samego dnia nadpisuje wiersze (upsert), a nie tworzy duplikatów.
+
+### `stg_apartments`
+Tabela robocza: oczyszczony snapshot **tylko z bieżącego runu** (typy liczbowe, filtr na Katowice). Nadpisywana przy każdym uruchomieniu.
+
+### `apartments_silver` (SCD typu 2)
+Historia ofert. Każda zmiana danych oferty tworzy nową wersję wiersza.
+
+| Kolumna | Znaczenie |
+|---|---|
+| `id` | klucz techniczny (surrogate key) |
+| `bk` | ID oferty z Otodom (business key) |
+| `valid_from` | data, od której wersja obowiązuje |
+| `valid_to` | data końca obowiązywania (wyłącznie). `9999-12-31` oznacza wersję aktualną |
+
+Przedziały ważności są półotwarte: `[valid_from, valid_to)`.
+Ograniczenie `UNIQUE (bk, valid_to)` gwarantuje maksymalnie jedną aktualną wersję oferty.
+
+Aktualny stan rynku: `SELECT * FROM apartments_silver WHERE valid_to = '9999-12-31';`
+
+### `gold_new_offers_by_district` (materialized view)
+Liczba ofert, które pojawiły się po raz pierwszy, w podziale na dzielnicę i dzień.
+
+> Zmiana definicji widoku wymaga ręcznego `DROP MATERIALIZED VIEW gold_new_offers_by_district;`. Task tworzy go przez `CREATE ... IF NOT EXISTS`.
+
+## Taski DAG-a `apartment_scrapper`
+
+| Task | Opis |
+|---|---|
+| `extract_data` | Pobiera kolejne strony wyników Otodom (przerwa 5 s między requestami). Kończy, gdy strona nie przynosi nowych ID ofert, albo po osiągnięciu `MAX_PAGES` (wtedy loguje ostrzeżenie). Zapisuje do XCom listę HTML ofert oraz liczbę unikalnych ofert (`offer_count`). |
+| `transform_data` | Parsuje HTML każdej oferty: cena, pokoje, powierzchnia, adres, piętro. Pomija oferty bez ID, z niepełnym adresem i duplikaty. |
+| `load_data` | Zapisuje oferty do `apartments_bronze` (upsert po `bk` + data). |
+| `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, konwertuje typy, filtruje Katowice i zapisuje do `stg_apartments`. |
+| `process_silver_layer` | Aktualizuje historię SCD2 w jednej transakcji: najpierw zamyka zmienione i zniknięte oferty (`UPDATE`), potem wstawia nowe i zmienione (`INSERT`). Kolejność jest istotna. |
+| `process_gold_layer` | Tworzy (jeśli nie istnieje) i odświeża widok zmaterializowany gold. |
+
+## Funkcje pomocnicze
+
+| Funkcja | Opis |
+|---|---|
+| `get_apartment_ids(articles)` | Przyjmuje listę elementów `<article>` (BeautifulSoup) i zwraca zbiór ID ofert wyciągniętych z linków (`...-ID<id>`). Oferty bez linku lub bez ID są pomijane. |
+| `send_telegram(text)` | Wysyła wiadomość przez Telegram Bot API. Token i chat ID pobiera z Airflow Variables. Rzuca wyjątek przy błędzie HTTP. |
+| `notify_success(context)` | Callback sukcesu DAG-a. Wysyła wiadomość z datą runu i liczbą pobranych ofert (z XCom `offer_count`). |
+| `notify_failure(context)` | Callback porażki DAG-a. Wysyła wiadomość z datą runu i powodem błędu. |
+
+## Uruchomienie
+
+1. Skopiuj plik konfiguracyjny i uzupełnij wartości:
+   ```bash
+   cp .env.example .env
+   ```
+   - `AIRFLOW_UID`: wynik komendy `id -u`
+   - `AIRFLOW_FERNET_KEY`: klucz szyfrujący sekrety Airflow (instrukcja generowania w `.env.example`). **Zachowaj kopię klucza.** Bez niego Airflow nie odszyfruje zapisanych haseł.
+2. Uruchom Airflow:
+   ```bash
+   docker compose up -d
+   ```
+3. W UI Airflow (http://localhost:8080) skonfiguruj:
+   - **Admin → Connections:** `my_postgres_conn` (typ Postgres, dane z panelu Neon, Extra: `{"sslmode": "require"}`)
+   - **Admin → Variables:** `telegram_api_token` (token od @BotFather), `telegram_id` (chat ID)
+4. Włącz DAG `apartment_scrapper`.
+
+Tabele i widoki tworzą się automatycznie przy pierwszym uruchomieniu.
+
+## Znane ograniczenia i plany
+
+- Otodom deklaruje 72 oferty na stronę, a HTML zawiera ok. 51. Do zbadania, czy snapshot jest kompletny (ma to wpływ na wykrywanie „zniknięć” w SCD2).
+- Lista ofert w HTML przechodzi przez XCom (kilka MB). Planowane: parsowanie danych z JSON-a `__NEXT_DATA__` zamiast HTML-a.
+- Sanity check liczby ofert przed aktualizacją silver (ochrona przed zamknięciem wszystkich ofert przy nieudanym scrapingu).
+- Kolejne raporty gold: najdłużej wiszące oferty, zmiany cen.
