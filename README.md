@@ -81,8 +81,20 @@ Liczba ofert, które pojawiły się po raz pierwszy, w podziale na dzielnicę i 
 |---|---|
 | `get_apartment_ids(articles)` | Przyjmuje listę elementów `<article>` (BeautifulSoup) i zwraca zbiór ID ofert wyciągniętych z linków (`...-ID<id>`). Oferty bez linku lub bez ID są pomijane. |
 | `send_telegram(text)` | Wysyła wiadomość przez Telegram Bot API. Token i chat ID pobiera z Airflow Variables. Rzuca wyjątek przy błędzie HTTP. |
-| `notify_success(context)` | Callback sukcesu DAG-a. Wysyła wiadomość z datą runu i liczbą pobranych ofert (z XCom `offer_count`). |
-| `notify_failure(context)` | Callback porażki DAG-a. Wysyła wiadomość z datą runu i powodem błędu. |
+| `notify_success(context)` | Callback sukcesu DAG-a. Wysyła wiadomość z datą logiczną runu (`ds`), godziną wysłania i liczbą pobranych ofert (z XCom `offer_count`). |
+| `notify_failure(context)` | Callback porażki DAG-a. Wysyła wiadomość z datą logiczną runu, godziną wysłania i powodem błędu. |
+
+## Czyszczenie danych (staging)
+
+| Kolumna | Format źródłowy | Reguła |
+|---|---|---|
+| `cena` | `1 339 038,30 zł` (separator tysięcy to twarda spacja `\xa0`) | usunięcie wszystkiego oprócz cyfr i przecinka (`[^\d,]+`), przecinek → kropka, konwersja na liczbę, zaokrąglenie do pełnych złotych |
+| `powierzchnia` | `128,63 m²` | usunięcie `m²`, przecinek → kropka, `float` |
+| `pokoje` | `6 pokoi` | same cyfry, `int` |
+| `piętro` | `parter`, `3 piętro`, `10+ piętro` | `parter` → 0, brak danych → -1, same cyfry |
+| `ulica` | `ul. Michała Ossowskiego` | usunięcie `ul.` i białych znaków z brzegów |
+
+> Każda zmiana reguł czyszczenia zmienia wartości porównywane w SCD2, więc przy kolejnym runie wszystkie dotknięte oferty zostaną uznane za „zmienione”. Po takiej zmianie w fazie testów najprościej wyczyścić `apartments_silver` (`TRUNCATE`) i zbudować historię od nowa.
 
 ## Uruchomienie
 
@@ -107,5 +119,6 @@ Tabele i widoki tworzą się automatycznie przy pierwszym uruchomieniu.
 
 - Otodom deklaruje 72 oferty na stronę, a HTML zawiera ok. 51. Do zbadania, czy snapshot jest kompletny (ma to wpływ na wykrywanie „zniknięć” w SCD2).
 - Lista ofert w HTML przechodzi przez XCom (kilka MB). Planowane: parsowanie danych z JSON-a `__NEXT_DATA__` zamiast HTML-a.
+- SCD2 zakłada maksymalnie jedną zmianę oferty dziennie (`UNIQUE (bk, valid_to)`). Druga zmiana tej samej oferty tego samego dnia (np. rerun po zmianie reguł czyszczenia) kończy się błędem `UniqueViolation`; transakcja jest wtedy wycofywana. Planowane: nadpisywanie wersji utworzonej tego samego dnia zamiast jej zamykania.
 - Sanity check liczby ofert przed aktualizacją silver (ochrona przed zamknięciem wszystkich ofert przy nieudanym scrapingu).
 - Kolejne raporty gold: najdłużej wiszące oferty, zmiany cen.

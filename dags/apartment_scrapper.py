@@ -6,7 +6,12 @@ import time
 import pandas as pd 
 import logging
 from airflow.models import Variable
+from zoneinfo import ZoneInfo
 from airflow.providers.postgres.hooks.postgres import PostgresHook
+
+
+def current_time_pl():
+    return datetime.now(ZoneInfo("Europe/Warsaw")).strftime('%H:%M:%S')
 
 def send_telegram(text):
     telegram_id = Variable.get("telegram_id")
@@ -18,15 +23,15 @@ def send_telegram(text):
     response.raise_for_status()
 
 def notify_success(context):
-    data_uruchomienia = context["ts"]
+    data_uruchomienia = context["ds"]
     liczba_ofert = context['ti'].xcom_pull(task_ids="extract_data", key="offer_count")
-    success = f"Dane mieszkań z dnia {data_uruchomienia} zostały załadowane. Liczba ofert: {liczba_ofert}"
+    success = f"Dane mieszkań z dnia {data_uruchomienia} zostały załadowane o godzinie {current_time_pl}. Liczba ofert: {liczba_ofert}"
     send_telegram(success)
 
 def notify_failure(context):
     reason = context.get('reason')
-    data_uruchomienia = context["ts"]
-    failed = f"Dane mieszkań z dnia {data_uruchomienia} nie zostały załadowane. Powód: {reason}"
+    data_uruchomienia = context["ds"]
+    failed = f"Dane mieszkań z dnia {data_uruchomienia} nie zostały załadowane o godzinie {current_time_pl}. Powód: {reason}"
     send_telegram(failed)
 
 def get_apartment_ids(articles):
@@ -218,8 +223,10 @@ def apartment_scrapper():
         df['pokoje'] = df['pokoje'].astype("int")
 
         #cena
-        df['cena'] = df['cena'].str.replace(r"\D+", "", regex=True)
+        df['cena'] = df['cena'].str.replace(r"[^\d,]+", "", regex=True)
+        df['cena'] = df['cena'].str.replace(",", '.')
         df['cena'] = pd.to_numeric(df['cena'], downcast="integer", errors="coerce")
+        df['cena'] = df['cena'].round()
 
 
         #piętro 
@@ -233,7 +240,7 @@ def apartment_scrapper():
         df = df[df["miasto"]=="Katowice"]
 
         #ulica
-        df['ulica'] = df['ulica'].str.replace("ul.", "")
+        df['ulica'] = df['ulica'].str.replace("ul.", "").str.strip()
         logging.info(df['ulica'].head())
 
         df = df.drop(["id", "data_dodania"], axis=1)
