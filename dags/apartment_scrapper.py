@@ -25,13 +25,13 @@ def send_telegram(text):
 def notify_success(context):
     data_uruchomienia = context["ds"]
     liczba_ofert = context['ti'].xcom_pull(task_ids="extract_data", key="offer_count")
-    success = f"Dane mieszkań z dnia {data_uruchomienia} zostały załadowane o godzinie {current_time_pl}. Liczba ofert: {liczba_ofert}"
+    success = f"Dane mieszkań z dnia {data_uruchomienia} zostały załadowane o godzinie {current_time_pl()}. Liczba ofert: {liczba_ofert}"
     send_telegram(success)
 
 def notify_failure(context):
     reason = context.get('reason')
     data_uruchomienia = context["ds"]
-    failed = f"Dane mieszkań z dnia {data_uruchomienia} nie zostały załadowane o godzinie {current_time_pl}. Powód: {reason}"
+    failed = f"Dane mieszkań z dnia {data_uruchomienia} nie zostały załadowane o godzinie {current_time_pl()}. Powód: {reason}"
     send_telegram(failed)
 
 def get_apartment_ids(articles):
@@ -329,13 +329,54 @@ def apartment_scrapper():
 
         hook.run([create_sql, refresh_sql])
 
+    @task 
+    def send_recommendations(**kwargs):
+        data_uruchomienia = kwargs.get("ds")
+        hook = PostgresHook(postgres_conn_id='my_postgres_conn')
+
+        create_view_sql = """
+            CREATE OR REPLACE VIEW gold_recommended_offers AS 
+            WITH pierw AS (
+            SELECT bk, min(valid_from) AS najst_data
+            FROM apartments_silver
+            GROUP BY bk)
     
+            SELECT p.bk, ap.tytul, ap.cena, ap.powierzchnia, ap.dzielnica, p.najst_data as pierwsza_data_dodania FROM pierw p
+            inner join apartments_silver ap on p.bk = ap.bk
+            where ap.valid_from = p.najst_data 
+            and ap.valid_to = '9999-12-31'
+            and ap.cena between 350000 and 450000
+            and ap.pokoje = 3
+            and ap.powierzchnia between 40 and 55
+            and ap.dzielnica in ('Dąb', 'Osiedle Witosa', 'Giszowiec', 'Osiedle Tysiąclecia', 'Ligota-Panewniki', 'Koszutka', 'Osiedle Paderewskiego-Muchowiec', 'Wełnowiec-Józefowiec', 'Piotrowice-Ochojec', 'Załęska Hałda-Brynów');
+        """
+        hook.run(create_view_sql)
+
+        select_sql = """
+            SELECT bk, dzielnica
+            FROM gold_recommended_offers
+            WHERE pierwsza_data_dodania = %(data)s
+            ORDER BY cena / powierzchnia
+            LIMIT 5
+        """
+
+        oferty = hook.get_records(select_sql, parameters={"data":data_uruchomienia})
+        polecane_oferty = [f"Polecane oferty z dnia {data_uruchomienia}:"]
+        if len(oferty) == 0:
+            pusta_wiadomosc = f"Brak polecanych ofert z dnia {data_uruchomienia}"
+            send_telegram(pusta_wiadomosc)
+        else:
+            for bk, dzielnica in oferty:
+                polecane_oferty.append(f"{dzielnica} -> https://www.otodom.pl/pl/oferta/ID{bk}")
+            wiadomosc = "\n".join(polecane_oferty)
+            send_telegram(wiadomosc)
+
 
 
     raw = extract_data()
     transformed_data = transform_data(raw)
     load_task = load_data(transformed_data)
 
-    load_task >> create_staging_table() >> process_silver_layer() >> process_gold_layer()
+    load_task >> create_staging_table() >> process_silver_layer() >> [process_gold_layer(), send_recommendations()]
 
 dag_instance = apartment_scrapper()

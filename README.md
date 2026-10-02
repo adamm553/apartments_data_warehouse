@@ -19,11 +19,17 @@ stg_apartments            oczyszczony snapshot z bieżącego dnia     [create_st
    ▼
 apartments_silver         historia ofert (SCD typu 2)               [process_silver_layer]
    │
-   ▼
-gold_new_offers_by_district   raport: nowe oferty per dzielnica i dzień   [process_gold_layer]
+   ├──▶ gold_new_offers_by_district   nowe oferty per dzielnica i dzień    [process_gold_layer]
+   │
+   └──▶ gold_recommended_offers       nowe oferty spełniające kryteria     [send_recommendations]
+                                      → wiadomość na Telegram
 ```
 
-Po zakończeniu DAG-a wysyłane jest powiadomienie na Telegram (sukces z liczbą pobranych ofert albo porażka z powodem).
+Po silver łańcuch się rozgałęzia: `process_gold_layer` i `send_recommendations` działają równolegle.
+
+Na Telegram trafiają dwa rodzaje wiadomości:
+- **polecane oferty**: do 5 nowych ofert z danego dnia, spełniających kryteria (dzielnica + link),
+- **status DAG-a**: sukces z liczbą pobranych ofert albo porażka z powodem.
 
 ## Stack
 
@@ -64,6 +70,22 @@ Liczba ofert, które pojawiły się po raz pierwszy, w podziale na dzielnicę i 
 
 > Zmiana definicji widoku wymaga ręcznego `DROP MATERIALIZED VIEW gold_new_offers_by_district;`. Task tworzy go przez `CREATE ... IF NOT EXISTS`.
 
+### `gold_recommended_offers` (view)
+Nowe oferty (pierwsze pojawienie się w silver), których **aktualna wersja** spełnia kryteria wyszukiwania. Kryteria są zapisane w definicji widoku (`WHERE`):
+
+| Kryterium | Wartość |
+|---|---|
+| cena | 350 000 – 450 000 zł |
+| pokoje | 3 |
+| powierzchnia | 40 – 55 m² |
+| dzielnica | lista wybranych dzielnic |
+
+Kolumny: `bk`, `tytul`, `cena`, `powierzchnia`, `dzielnica`, `pierwsza_data_dodania`.
+
+Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzięki temu rerun starszego dnia zwraca oferty z tamtego dnia).
+
+> Zwykły widok (`CREATE OR REPLACE VIEW`) jest tworzony przy każdym runie, więc zmiana kryteriów w kodzie trafia do bazy automatycznie przy następnym uruchomieniu. Wyjątek: usunięcie lub zmiana typu kolumny wymaga ręcznego `DROP VIEW`.
+
 ## Taski DAG-a `apartment_scrapper`
 
 | Task | Opis |
@@ -74,12 +96,14 @@ Liczba ofert, które pojawiły się po raz pierwszy, w podziale na dzielnicę i 
 | `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, konwertuje typy, filtruje Katowice i zapisuje do `stg_apartments`. |
 | `process_silver_layer` | Aktualizuje historię SCD2 w jednej transakcji: najpierw zamyka zmienione i zniknięte oferty (`UPDATE`), potem wstawia nowe i zmienione (`INSERT`). Kolejność jest istotna. |
 | `process_gold_layer` | Tworzy (jeśli nie istnieje) i odświeża widok zmaterializowany gold. |
+| `send_recommendations` | Tworzy/aktualizuje widok `gold_recommended_offers`, pobiera z niego oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram jako jedną wiadomość: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
 
 ## Funkcje pomocnicze
 
 | Funkcja | Opis |
 |---|---|
 | `get_apartment_ids(articles)` | Przyjmuje listę elementów `<article>` (BeautifulSoup) i zwraca zbiór ID ofert wyciągniętych z linków (`...-ID<id>`). Oferty bez linku lub bez ID są pomijane. |
+| `current_time_pl()` | Zwraca bieżącą godzinę w strefie `Europe/Warsaw` jako `HH:MM:SS` (kontenery Airflow działają w UTC). |
 | `send_telegram(text)` | Wysyła wiadomość przez Telegram Bot API. Token i chat ID pobiera z Airflow Variables. Rzuca wyjątek przy błędzie HTTP. |
 | `notify_success(context)` | Callback sukcesu DAG-a. Wysyła wiadomość z datą logiczną runu (`ds`), godziną wysłania i liczbą pobranych ofert (z XCom `offer_count`). |
 | `notify_failure(context)` | Callback porażki DAG-a. Wysyła wiadomość z datą logiczną runu, godziną wysłania i powodem błędu. |
