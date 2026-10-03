@@ -90,7 +90,7 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 
 | Task | Opis |
 |---|---|
-| `extract_data` | Pobiera kolejne strony wyników Otodom (przerwa 5 s między requestami). Kończy, gdy strona nie przynosi nowych ID ofert, albo po osiągnięciu `MAX_PAGES` (wtedy loguje ostrzeżenie). Zapisuje do XCom listę HTML ofert oraz liczbę unikalnych ofert (`offer_count`). |
+| `extract_data` | Wywołuje `scraping.fetch_offers()`. Zwraca (XCom `return_value`) listę HTML ofert, a liczbę unikalnych ofert zapisuje do XCom pod kluczem `offer_count`. |
 | `transform_data` | Parsuje HTML każdej oferty: cena, pokoje, powierzchnia, adres, piętro. Pomija oferty bez ID, z niepełnym adresem i duplikaty. |
 | `load_data` | Zapisuje oferty do `apartments_bronze` (upsert po `bk` + data). |
 | `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, konwertuje typy, filtruje Katowice i zapisuje do `stg_apartments`. |
@@ -98,11 +98,45 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 | `process_gold_layer` | Tworzy (jeśli nie istnieje) i odświeża widok zmaterializowany gold. |
 | `send_recommendations` | Tworzy/aktualizuje widok `gold_recommended_offers`, pobiera z niego oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram jako jedną wiadomość: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
 
-## Funkcje pomocnicze
+## Struktura kodu
+
+```
+dags/
+├── apartment_scrapper.py     definicja DAG-a; taski to cienkie warstwy wywołujące moduły
+└── apartments/               logika biznesowa, niezależna od Airflow (poza notifications)
+    ├── scraping.py           pobieranie stron wyników z Otodom
+    ├── notifications.py      wiadomości na Telegram, callbacki DAG-a
+    ├── parsing.py            parsowanie HTML ofert (w trakcie refaktoru)
+    ├── cleansing.py          (w trakcie refaktoru) czyszczenie danych
+    └── sql/                  (w trakcie refaktoru) zapytania SQL warstw silver i gold
+```
+
+Zasada podziału: moduły w `apartments/` nie importują Airflow (wyjątek: `notifications.py`, który czyta Airflow Variables). Taski w DAG-u tylko wywołują funkcje z modułów i obsługują XCom. Dzięki temu logikę można uruchomić i przetestować w zwykłym Pythonie, np.:
+
+```bash
+cd dags && python3 -c "from apartments.scraping import fetch_offers; html, n = fetch_offers(max_pages=1); print(n, len(html))"
+```
+
+### `apartments/scraping.py`
+
+| Element | Opis |
+|---|---|
+| `HEADERS`, `MAX_PAGES`, `BASE_URL` | Stałe: nagłówki HTTP (User-Agent przeglądarki), limit stron (150), bazowy URL wyników Otodom. |
+| `fetch_offers(max_pages=MAX_PAGES) -> tuple[list[str], int]` | Pobiera kolejne strony wyników (przerwa 5 s między requestami), aż strona nie przyniesie nowych ID albo zostanie osiągnięty `max_pages` (wtedy ostrzeżenie w logu). Zwraca krotkę: lista HTML ofert jako `str` (może zawierać duplikaty, które usuwa parsowanie) oraz liczba unikalnych ID. |
+
+### `apartments/parsing.py`
+
+Używany przez `scraping.py` (wykrywanie końca stronicowania po ID ofert) i docelowo przez task `transform_data`.
 
 | Funkcja | Opis |
 |---|---|
+| `get_apartment_id(article) -> str \| None` | Przyjmuje jeden element `<article>` i zwraca ID oferty z linku (`...-ID<id>`) albo `None`, gdy artykuł nie ma linku lub link nie zawiera ID. Jedyne miejsce w kodzie z logiką wyciągania ID. |
 | `get_apartment_ids(articles)` | Przyjmuje listę elementów `<article>` (BeautifulSoup) i zwraca zbiór ID ofert wyciągniętych z linków (`...-ID<id>`). Oferty bez linku lub bez ID są pomijane. |
+
+### `apartments/notifications.py`
+
+| Funkcja | Opis |
+|---|---|
 | `current_time_pl()` | Zwraca bieżącą godzinę w strefie `Europe/Warsaw` jako `HH:MM:SS` (kontenery Airflow działają w UTC). |
 | `send_telegram(text)` | Wysyła wiadomość przez Telegram Bot API. Token i chat ID pobiera z Airflow Variables. Rzuca wyjątek przy błędzie HTTP. |
 | `notify_success(context)` | Callback sukcesu DAG-a. Wysyła wiadomość z datą logiczną runu (`ds`), godziną wysłania i liczbą pobranych ofert (z XCom `offer_count`). |
@@ -138,6 +172,18 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 4. Włącz DAG `apartment_scrapper`.
 
 Tabele i widoki tworzą się automatycznie przy pierwszym uruchomieniu.
+
+## Testy
+
+Testy jednostkowe modułów z `dags/apartments/` (bez Airflow i bez sieci) leżą w `tests/`.
+
+```bash
+pip install -r requirements-dev.txt
+python3 -m pytest          # wszystkie testy
+python3 -m pytest -v       # z nazwą każdego testu
+```
+
+`pytest.ini` dodaje `dags/` do `sys.path` (tak samo robi Airflow), dlatego w testach importujemy `from apartments.parsing import ...`.
 
 ## Znane ograniczenia i plany
 

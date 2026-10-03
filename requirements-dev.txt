@@ -1,0 +1,4 @@
+# Zależności do uruchamiania testów lokalnie (poza kontenerem Airflow)
+pytest
+requests
+beautifulsoup4
