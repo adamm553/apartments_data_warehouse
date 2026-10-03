@@ -2,12 +2,11 @@ from airflow.decorators import dag, task
 from datetime import datetime, timedelta
 from bs4 import BeautifulSoup
 
-import time 
 import pandas as pd 
 import logging
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from apartments.notifications import send_telegram, notify_success, notify_failure
-from apartments.scraping import get_apartment_ids, extract_data
+from apartments.scraping import fetch_offers
 
 
 
@@ -23,7 +22,11 @@ from apartments.scraping import get_apartment_ids, extract_data
 
 def apartment_scrapper():
     @task 
-    extract_data()
+    def extract_data(**kwargs):
+        lista_mieszkan, offer_count = fetch_offers()
+        kwargs['ti'].xcom_push(key="offer_count", value=offer_count)
+
+        return lista_mieszkan
     
 
     @task
