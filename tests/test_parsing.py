@@ -10,55 +10,37 @@ def make_article(html: str) -> Tag:
 
 def make_articles(html: str) -> list[Tag]:
     return BeautifulSoup(html, "html.parser").find_all("article")
-     
 
-def test_get_apartment_id_returns_id_from_link():
-    """Link zawierający '-ID<id>' zwraca samo ID."""
+
+@pytest.mark.parametrize(
+    "html, expected",
+    [
+        ('<article><a href="/pl/oferta/mieszkanie-ID4abc">x</a></article>', "4abc"),
+        ('<article><a href="/pl/oferta/mieszkanie">x</a></article>', None),
+        ('<article>brak linku</article>', None),
+    ],
+    ids=["with_id", "link_without_id", "no_link"]
+)
+def test_get_apartment_id(html, expected):
+    """Test linków"""
     # Arrange
-    html = '<article><a href="/pl/oferta/mieszkanie-ID4abc">x</a></article>'
     article = make_article(html)
 
     # Act
     result = get_apartment_id(article)
 
     # Assert
-    assert result == "4abc"
-
-
-def test_get_apartment_id_returns_none_for_link_without_id():
-    """Link niezawierający '-ID<id>' zwraca None"""
-    # Arrange
-    html = '<article><a href="/pl/oferta/mieszkanie">x</a></article>'
-    article = make_article(html)
-
-    # Act
-    result = get_apartment_id(article)
-
-    # Assert
-    assert result is None
-
-
-def test_get_apartment_id_returns_none_for_article_without_link():
-    """Artykuł niezawierający <a> zwraca None"""
-    # Arrange
-    html = '<article>brak linku</article>'
-    article = make_article(html)
-
-    # Act
-    result = get_apartment_id(article)
-
-    # Assert
-    assert result is None
+    assert result == expected
 
 
 def test_get_apartment_ids_returns_unique_ids():
-    """Duplikaty i artykuły bez ID dają zbiór unikalnych ID”"""
+    """Duplikaty i artykuły bez ID dają zbiór unikalnych ID"""
     # Arrange
     html = (
-    '<article><a href="/pl/oferta/mieszkanie-ID4abc">x</a></article>'
-    '<article><a href="/pl/oferta/mieszkanie-ID4abc">x</a></article>'
-    '<article><a href="/pl/oferta/mieszkanie-ID4abd">x</a></article>'
-    '<article><a href="/pl/oferta/mieszkanie">x</a></article>'
+        '<article><a href="/pl/oferta/mieszkanie-ID4abc">x</a></article>'
+        '<article><a href="/pl/oferta/mieszkanie-ID4abc">x</a></article>'
+        '<article><a href="/pl/oferta/mieszkanie-ID4abd">x</a></article>'
+        '<article><a href="/pl/oferta/mieszkanie">x</a></article>'
     )
     articles = make_articles(html)
 
