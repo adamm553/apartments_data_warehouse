@@ -90,9 +90,22 @@ def parse_offer(html: str, ds: str) -> dict | None:
     }
 
 
-def parse_offers(lista: list[str], ds: str) -> list[dict]:
+def parse_offers(htmls: list[str], ds: str) -> list[dict]:
     """Parsuje HTML wielu ofert do listy słowników. Duplikaty są pomijane. Zwraca pustą listę, gdy nie ma żadnych wartości."""
-    pass
+    offers = []
+    seen_ids = set()
+    for html in htmls:
+        offer = parse_offer(html, ds)
+        if offer is None:
+            continue
+
+        if offer['ID'] in seen_ids:
+            logging.info(f"Oferta {offer["ID"]} jest juz w zbiorze")
+            continue
+        seen_ids.add(offer['ID'])
+        offers.append(offer)
+
+    return offers
 
 
 def transform_data(lista: list):
