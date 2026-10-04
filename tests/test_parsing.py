@@ -112,3 +112,25 @@ def test_parse_offer_returns_none(html):
     
     # Assert
     assert result is None 
+
+
+@pytest.mark.parametrize(
+    "html, field, expected",
+    [
+        (OFFER_HTML.replace('<span data-sentry-element="MainPrice">1\xa0179\xa0000\xa0zł</span>', ''), "Cena", None),
+        (OFFER_HTML.replace('ul. Ceglana, ', ''), "Ulica", None),
+        (OFFER_HTML.replace('5 piętro', 'Parter'), 'Piętro', "Parter"),
+        (OFFER_HTML.replace('<span>5 piętro</span>', ''), 'Piętro', "Brak danych")
+    ],
+    ids=["no_price", "no_street", "ground_floor", "no_floor"]
+)
+def test_parse_offer_uses_default_for_missing_field(html, field, expected):
+    """Oferty bez ceny, ulicy, ze złym piętrem i z brakiem piętra dostają wartość domyślną"""
+    # Arrange
+    ds = "2026-10-04"
+
+    # Act
+    result = parse_offer(html, ds)
+
+    # Assert
+    assert result[field] == expected
