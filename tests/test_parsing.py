@@ -4,14 +4,47 @@ from bs4 import BeautifulSoup
 from apartments.parsing import get_apartment_id
 
 
+def make_article(html:str):
+    return BeautifulSoup(html, "html.parser").find("article")
+     
+
 def test_get_apartment_id_returns_id_from_link():
     """Link zawierający '-ID<id>' zwraca samo ID."""
     # Arrange
     html = '<article><a href="/pl/oferta/mieszkanie-ID4abc">x</a></article>'
-    article = BeautifulSoup(html, "html.parser").find("article")
+    article = make_article(html)
 
     # Act
     result = get_apartment_id(article)
 
     # Assert
     assert result == "4abc"
+
+
+def test_get_apartment_id_returns_none_for_link_without_id():
+    """Link niezawierający '-ID<id>' zwraca None"""
+    # Arrange
+    html = '<article><a href="/pl/oferta/mieszkanie">x</a></article>'
+    article = make_article(html)
+
+    # Act
+    result = get_apartment_id(article)
+
+    # Assert
+    assert result is None
+
+
+def test_get_apartment_id_returns_none_for_article_without_link():
+    """Artykuł niezawierający <a> zwraca None"""
+    # Arrange
+    html = '<article>brak linku</article>'
+    article = make_article(html)
+
+    # Act
+    result = get_apartment_id(article)
+
+    # Assert
+    assert result is None
+
+
+    
