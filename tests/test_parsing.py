@@ -1,7 +1,24 @@
 import pytest
 from bs4 import BeautifulSoup, Tag
 
-from apartments.parsing import get_apartment_id, get_apartment_ids
+from apartments.parsing import get_apartment_id, get_apartment_ids, parse_offer
+
+
+# Przykładowa oferta z wszystkimi polami, które wyciąga parse_offer.
+# Cena za m² ("zł/m²") jest celowo dodana: parse_offer nie może jej pomylić z powierzchnią.
+OFFER_HTML = (
+    '<article>'
+    '<a href="/pl/oferta/mieszkanie-4-pok-katowice-ID4DjOC">'
+    '<p data-cy="listing-item-title">Apartament 4 pok. 87 m², widok na park</p>'
+    '</a>'
+    '<span data-sentry-element="MainPrice">1\xa0179\xa0000\xa0zł</span>'
+    '<span>13\xa0500 zł/m²</span>'
+    '<p data-sentry-component="Address">ul. Ceglana, Brynów, Katowice, śląskie</p>'
+    '<span>4 pokoje</span>'
+    '<span>87.34 m²</span>'
+    '<span>5 piętro</span>'
+    '</article>'
+)
 
 
 def make_article(html: str) -> Tag:
@@ -49,3 +66,27 @@ def test_get_apartment_ids_returns_unique_ids():
 
     # Assert
     assert results == {"4abc", "4abd"}
+
+
+def test_parse_offer_returns_all_fields():
+    """Sprawdzanie poprawnego przypadku, gdzie ofertę da się sparsować"""
+    # Arrange
+    ds = "2026-10-04"
+    expected = {
+        'ID': '4DjOC',
+        'Tytuł': 'Apartament 4 pok. 87 m², widok na park',
+        'Cena': '1\xa0179\xa0000\xa0zł',
+        "Pokoje": '4 pokoje',
+        "Powierzchnia": '87.34 m²',
+        "Ulica": 'ul. Ceglana',
+        "Dzielnica": 'Brynów',
+        "Miasto": 'Katowice',
+        "Piętro": "5 piętro",
+        "Data dodania": ds
+    }
+
+    # Act
+    result = parse_offer(OFFER_HTML, ds)
+    
+    # Assert
+    assert result == expected 
