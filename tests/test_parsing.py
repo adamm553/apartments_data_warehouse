@@ -90,3 +90,25 @@ def test_parse_offer_returns_all_fields():
     
     # Assert
     assert result == expected 
+
+
+@pytest.mark.parametrize(
+        "html",
+        [
+            OFFER_HTML.replace("-ID4DjOC", ""),
+            OFFER_HTML.replace("ul. Ceglana, Brynów, Katowice, śląskie", "ul. Ceglana"),
+            OFFER_HTML.replace('<p data-sentry-component="Address">ul. Ceglana, Brynów, Katowice, śląskie</p>', ""),
+        ],
+        ids=["no_id", "short_address", "no_address"]
+        
+)
+def test_parse_offer_returns_none(html):
+    """Oferty bez ID i bez adresu są pomijane"""
+    # Arrange
+    ds = "2026-10-04"
+
+    # Act
+    result = parse_offer(html, ds)
+    
+    # Assert
+    assert result is None 
