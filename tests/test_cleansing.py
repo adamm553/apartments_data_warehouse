@@ -1,5 +1,5 @@
 import pytest
-from apartments.cleansing import clean_floor
+from apartments.cleansing import clean_floor, clean_rooms, clean_area
 
 
 @pytest.mark.parametrize(
@@ -11,8 +11,9 @@ from apartments.cleansing import clean_floor
         ("3 piętro", 3),
         ("10+ piętro", 10),
         ("suterena", -1),
+        (None, None)
     ],
-    ids=["parter", "parter_upper", "no_data", "3rd_floor", "10_plus_floor", "no_digits"],
+    ids=["parter", "parter_upper", "no_data", "3rd_floor", "10_plus_floor", "no_digits", "none_floors"],
 )
 def test_clean_floor(floor, expected):
     """Tekst piętra z Otodom zamieniamy na liczbę (parter = 0, 3 piętro = 3)"""
@@ -21,6 +22,50 @@ def test_clean_floor(floor, expected):
 
     # Act
     result = clean_floor(floor)
+
+    # Assert
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    "rooms, expected",
+    [
+        ("2 pokoje", 2),
+        ("1 pokój", 1),
+        ("Brak pokoi", None),
+        ("6 pokoi", 6),
+        (None, None)
+    ],
+    ids=["two_rooms", "one_room", "no_room", "six_rooms", "none_rooms"]
+)
+def test_clean_rooms(rooms, expected):
+    # Arrange
+
+
+    # Act
+    result = clean_rooms(rooms)
+
+    # Assert
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    "area, expected",
+    [
+        ("34,5 m²", 34.5),
+        ("22 m²", 22),
+        ("56.5", 56.5),
+        ("trzydzieści dziewięć", 0),
+        (None, None)
+    ],
+    ids=["value_with_comma", "value_without_comma", "value_without_m2", "value_string", "value_none"],
+)
+def test_clean_area(area, expected):
+    # Arrange
+
+
+    # Act
+    result = clean_area(area)
 
     # Assert
     assert result == expected
