@@ -1,7 +1,7 @@
 import pytest
 from bs4 import BeautifulSoup, Tag
 
-from apartments.parsing import get_apartment_id, get_apartment_ids, parse_offer
+from apartments.parsing import get_apartment_id, get_apartment_ids, parse_offer, parse_offers
 
 
 # Przykładowa oferta z wszystkimi polami, które wyciąga parse_offer.
@@ -134,3 +134,21 @@ def test_parse_offer_uses_default_for_missing_field(html, field, expected):
 
     # Assert
     assert result[field] == expected
+
+
+def test_parse_offers_skips_duplicates_and_invalid():
+    """Duplikaty i oferty bez ID są pomijane, a kolejność zostaje zachowana"""
+    # Arrange
+    ds = "2026-10-05"
+    htmls = [
+        OFFER_HTML,
+        OFFER_HTML,
+        OFFER_HTML.replace("-ID4DjOC", "-ID9xyz"),
+        OFFER_HTML.replace("-ID4DjOC", ""),
+        ]
+    # Act
+    result = parse_offers(htmls, ds)
+
+    # Assert
+    ids = [offer['ID'] for offer in result]
+    assert ids == ["4DjOC", "9xyz"]
