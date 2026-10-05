@@ -1,12 +1,12 @@
 from airflow.decorators import dag, task 
 from datetime import datetime, timedelta
-from bs4 import BeautifulSoup
 
 import pandas as pd 
 import logging
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from apartments.notifications import send_telegram, notify_success, notify_failure
 from apartments.scraping import fetch_offers
+from apartments.parsing import parse_offers
 
 
 
@@ -30,92 +30,10 @@ def apartment_scrapper():
     
 
     @task
-    def transform_data(lista: list, **kwargs):
+    def transform_data(htmls: list, **kwargs):
         data_uruchomienia = kwargs.get("ds")
-        dane_mieszkan = []
-        seen_ids = set()
-        for x in lista:
-            x = BeautifulSoup(x, "html.parser")
-            cena = None
-            pokoje = None 
-            powierzchnia = None
-            tytul = None
-            pietro = "Brak danych" 
-            roz_adres = []
-
-
-            price_span = x.find('span', attrs={'data-sentry-element': 'MainPrice'})
-            if price_span:
-                cena = price_span.get_text(strip=True)
-
-            link_tag = x.find('a')
-            if not link_tag:
-                continue
-            href = link_tag.get('href', '')
-            if "-ID" in href:
-                bk = href.split('-ID')[-1]
-                if bk in seen_ids:
-                    logging.info(f"Duplikat oferty {bk}")
-                    continue
-                else:
-                    seen_ids.add(bk)
-            else:
-                bk = None
-            if not bk:
-                continue
-
-
-            rooms = x.find('span', string=lambda t: t and 'pok' in t)
-            if rooms:
-                pokoje = rooms.get_text(strip=True)
-
-            title_tag = x.find('p', attrs={'data-cy': 'listing-item-title'})
-
-            area = x.find('span', string=lambda t: t and 'm²' in t and "zł" not in t)
-            if area:
-                powierzchnia = area.get_text(strip=True)
-
-            address = x.find('p', attrs={'data-sentry-component': "Address"})
-            if address: 
-                adres = address.get_text(strip=True)
-                roz_adres = [x.strip() for x in adres.split(",")]
-
-            if len(roz_adres) < 3:
-                logging.warning(f"Pomijam ofertę {bk}: niepełny adres {roz_adres}")
-                continue
-
-            if len(roz_adres) == 4:
-                ulica = roz_adres[-4]
-            else:
-                ulica = None
-
-            floor_tag = x.find('span', string=lambda t: t and 'piętro' in t)
-            
-            if floor_tag:
-                pietro = floor_tag.get_text(strip=True)
-            else:
-                parter_tag = x.find('span', string=lambda t: t and 'parter' in t.lower())
-                pietro = parter_tag.get_text(strip=True) if parter_tag else "Brak danych"
-
-            if title_tag:
-                tytul = title_tag.get_text(strip=True)
-            
-
-            dane_mieszkan.append({
-                'ID': bk,
-                'Tytuł': tytul,
-                'Cena': cena,
-                "Pokoje": pokoje,
-                "Powierzchnia": powierzchnia,
-                "Ulica": ulica,
-                "Dzielnica": roz_adres[-3],
-                "Miasto": roz_adres[-2],
-                "Piętro": pietro,
-                "Data dodania": data_uruchomienia
-                })
-
-
-        return dane_mieszkan
+        
+        return parse_offers(htmls, data_uruchomienia)
 
     @task
     def load_data(dane: list):

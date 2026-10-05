@@ -91,7 +91,7 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 | Task | Opis |
 |---|---|
 | `extract_data` | Wywołuje `scraping.fetch_offers()`. Zwraca (XCom `return_value`) listę HTML ofert, a liczbę unikalnych ofert zapisuje do XCom pod kluczem `offer_count`. |
-| `transform_data` | Parsuje HTML każdej oferty: cena, pokoje, powierzchnia, adres, piętro. Pomija oferty bez ID, z niepełnym adresem i duplikaty. |
+| `transform_data` | Wywołuje `parsing.parse_offers(htmls, ds)`: parsuje HTML każdej oferty (cena, pokoje, powierzchnia, adres, piętro), pomija oferty bez ID, z niepełnym adresem i duplikaty. Wartości zostają surowym tekstem — konwersja typów dzieje się dopiero w `create_staging_table`. |
 | `load_data` | Zapisuje oferty do `apartments_bronze` (upsert po `bk` + data). |
 | `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, konwertuje typy, filtruje Katowice i zapisuje do `stg_apartments`. |
 | `process_silver_layer` | Aktualizuje historię SCD2 w jednej transakcji: najpierw zamyka zmienione i zniknięte oferty (`UPDATE`), potem wstawia nowe i zmienione (`INSERT`). Kolejność jest istotna. |
@@ -106,7 +106,7 @@ dags/
 └── apartments/               logika biznesowa, niezależna od Airflow (poza notifications)
     ├── scraping.py           pobieranie stron wyników z Otodom
     ├── notifications.py      wiadomości na Telegram, callbacki DAG-a
-    ├── parsing.py            parsowanie HTML ofert (w trakcie refaktoru)
+    ├── parsing.py            parsowanie HTML ofert do słowników (surowy tekst)
     ├── cleansing.py          (w trakcie refaktoru) czyszczenie danych
     └── sql/                  (w trakcie refaktoru) zapytania SQL warstw silver i gold
 ```
@@ -126,12 +126,14 @@ cd dags && python3 -c "from apartments.scraping import fetch_offers; html, n = f
 
 ### `apartments/parsing.py`
 
-Używany przez `scraping.py` (wykrywanie końca stronicowania po ID ofert) i docelowo przez task `transform_data`.
+Używany przez `scraping.py` (wykrywanie końca stronicowania po ID ofert) i przez task `transform_data`. Nie importuje Airflow; pokryty testami w `tests/test_parsing.py`.
 
 | Funkcja | Opis |
 |---|---|
-| `get_apartment_id(article) -> str \| None` | Przyjmuje jeden element `<article>` i zwraca ID oferty z linku (`...-ID<id>`) albo `None`, gdy artykuł nie ma linku lub link nie zawiera ID. Jedyne miejsce w kodzie z logiką wyciągania ID. |
+| `get_apartment_id(article) -> str \| None` | Przyjmuje jeden element `<article>` i zwraca ID oferty z linku (`...-ID<id>`) albo `None`, gdy artykuł nie ma linku, link nie zawiera `-ID` albo ID po `-ID` jest puste. Jedyne miejsce w kodzie z logiką wyciągania ID. |
 | `get_apartment_ids(articles)` | Przyjmuje listę elementów `<article>` (BeautifulSoup) i zwraca zbiór ID ofert wyciągniętych z linków (`...-ID<id>`). Oferty bez linku lub bez ID są pomijane. |
+| `parse_offer(html, ds) -> dict \| None` | Parsuje HTML jednej oferty do słownika z kluczami `ID, Tytuł, Cena, Pokoje, Powierzchnia, Ulica, Dzielnica, Miasto, Piętro, Data dodania` (`Data dodania` = `ds`). Wartości to surowy tekst z HTML-a. Zwraca `None`, gdy oferta nie ma ID albo adres ma mniej niż 3 części. Brakujące pola: `Cena`/`Pokoje`/`Powierzchnia`/`Tytuł` → `None`, `Ulica` → `None` (adres z 3 częściami), `Piętro` → `"Brak danych"` (rozpoznaje też „parter”, bez względu na wielkość liter). |
+| `parse_offers(htmls, ds) -> list[dict]` | Wywołuje `parse_offer` dla każdego HTML-a, pomija odrzucone oferty i duplikaty ID (loguje ID duplikatu). Zachowuje kolejność wejścia. Dla pustej listy zwraca `[]`. |
 
 ### `apartments/notifications.py`
 
@@ -190,5 +192,6 @@ python3 -m pytest -v       # z nazwą każdego testu
 - Otodom deklaruje 72 oferty na stronę, a HTML zawiera ok. 51. Do zbadania, czy snapshot jest kompletny (ma to wpływ na wykrywanie „zniknięć” w SCD2).
 - Lista ofert w HTML przechodzi przez XCom (kilka MB). Planowane: parsowanie danych z JSON-a `__NEXT_DATA__` zamiast HTML-a.
 - SCD2 zakłada maksymalnie jedną zmianę oferty dziennie (`UNIQUE (bk, valid_to)`). Druga zmiana tej samej oferty tego samego dnia (np. rerun po zmianie reguł czyszczenia) kończy się błędem `UniqueViolation`; transakcja jest wtedy wycofywana. Planowane: nadpisywanie wersji utworzonej tego samego dnia zamiast jej zamykania.
+- `load_data` wstawia `tuple(oferta.values())`, czyli zależy od **kolejności kluczy** w słowniku z `parse_offer` (musi odpowiadać kolejności kolumn w `INSERT`). Testy tego nie wychwycą, bo `==` na słownikach ignoruje kolejność. Planowane: odwoływanie się do kluczy po nazwie.
 - Sanity check liczby ofert przed aktualizacją silver (ochrona przed zamknięciem wszystkich ofert przy nieudanym scrapingu).
 - Kolejne raporty gold: najdłużej wiszące oferty, zmiany cen.
