@@ -8,7 +8,9 @@ def get_apartment_id(article) -> str | None:
         return None
     href = link_tag.get('href', '')
     if '-ID' in href:
-        return href.split('-ID')[-1]
+        apartment_id = href.split('-ID')[-1]
+        if apartment_id:
+            return apartment_id
     return None
 
 
@@ -100,7 +102,7 @@ def parse_offers(htmls: list[str], ds: str) -> list[dict]:
             continue
 
         if offer['ID'] in seen_ids:
-            logging.info(f"Oferta {offer["ID"]} jest juz w zbiorze")
+            logging.info(f"Oferta {offer['ID']} jest juz w zbiorze")
             continue
         seen_ids.add(offer['ID'])
         offers.append(offer)
