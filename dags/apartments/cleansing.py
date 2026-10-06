@@ -2,7 +2,7 @@ import re
 import logging
 
 
-def clean_floor(text: str) -> int | None:
+def clean_floor(text: str | None) -> int | None:
     """Czyści wartość z piętrem. Zwraca numer piętra, parter jako 0 albo brak piętra jako -1"""
     if text is None:
         return None
@@ -16,25 +16,25 @@ def clean_floor(text: str) -> int | None:
     return int(digits)
 
 
-def clean_rooms(text: str) -> int | None:
+def clean_rooms(text: str | None) -> int | None:
     """Czyści wartość z ilością pokoi. Zwraca ilość pokoi albo None jeśli brakuje liczby"""
     if text is None:
         return None
     digits = re.sub(r"\D", "", text)
 
     if not digits:
-        logging.warning(f"Brak ilości pokoi w {text}")
+        logging.warning(f"Nieznana wartość pokoi {text}. Przypisano wartość None")
         return None
     return int(digits)
 
 
-def clean_area(text: str) -> float | None:
+def clean_area(text: str | None) -> float | None:
     """Czyści wartość z powierzchnią. Zwraca wartość float, jeśli jest liczba, a w przeciwnym razie zwraca None"""
     if text is None:
         return None
     digits = re.sub(r"[^\d.]+", "", text.replace(",", "."))
 
     if not digits:
-        logging.warning(f"Brak powierzchni w {text}")
-        return 0
+        logging.warning(f"Nieznana wartość powierzchni {text}. Przypisano wartość None")
+        return None
     return float(digits)

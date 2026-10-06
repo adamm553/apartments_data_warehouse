@@ -55,7 +55,7 @@ def test_clean_rooms(rooms, expected):
         ("34,5 m²", 34.5),
         ("22 m²", 22),
         ("56.5", 56.5),
-        ("trzydzieści dziewięć", 0),
+        ("trzydzieści dziewięć", None),
         (None, None)
     ],
     ids=["value_with_comma", "value_without_comma", "value_without_m2", "value_string", "value_none"],
