@@ -51,3 +51,12 @@ def clean_price(text: str | None) -> int | None:
         return None
     price = float(digits)
     return int(round(price))
+
+
+def clean_street(text: str | None) -> str | None:
+    """Czyści wartość z ulicą. Usuwa prefix (jeśli istnieje) i zwraca string jeśli jest wartość. Jeśli nie ma to zwraca None"""
+    if text is None:
+        return None
+    street = text.strip().removeprefix("ul. ")
+
+    return street

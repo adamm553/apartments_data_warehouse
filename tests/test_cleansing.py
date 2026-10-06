@@ -1,5 +1,5 @@
 import pytest
-from apartments.cleansing import clean_floor, clean_rooms, clean_area, clean_price
+from apartments.cleansing import clean_floor, clean_rooms, clean_area, clean_price, clean_street
 
 
 @pytest.mark.parametrize(
@@ -17,9 +17,6 @@ from apartments.cleansing import clean_floor, clean_rooms, clean_area, clean_pri
 )
 def test_clean_floor(floor, expected):
     """Tekst piętra z Otodom zamieniamy na liczbę (parter = 0, 3 piętro = 3)"""
-    # Arrange
-    
-
     # Act
     result = clean_floor(floor)
 
@@ -39,9 +36,6 @@ def test_clean_floor(floor, expected):
     ids=["two_rooms", "one_room", "no_room", "six_rooms", "none_rooms"]
 )
 def test_clean_rooms(rooms, expected):
-    # Arrange
-
-
     # Act
     result = clean_rooms(rooms)
 
@@ -61,9 +55,6 @@ def test_clean_rooms(rooms, expected):
     ids=["value_with_comma", "value_without_comma", "value_without_m2", "value_string", "value_none"],
 )
 def test_clean_area(area, expected):
-    # Arrange
-
-
     # Act
     result = clean_area(area)
 
@@ -83,11 +74,26 @@ def test_clean_area(area, expected):
 )
 def test_clean_price(price, expected):
     """Tekst z ceną zwraca cenę w formacie int"""
-    # Arrange
-
-
     # Act 
     result = clean_price(price)
+
+    # Assert
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    "street, expected",
+    [
+        ("ul. Kościuszki", "Kościuszki"),
+        ("Pułaskiego", "Pułaskiego"),
+        ("Belmondo ", "Belmondo"),
+        (None, None),
+    ],
+    ids=["street_with_prefix", "street_without_prefix", "street_with_space", "no_street"]
+)
+def test_clean_street(street, expected):
+    # Act 
+    result = clean_street(street)
 
     # Assert
     assert result == expected
