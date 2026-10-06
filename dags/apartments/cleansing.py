@@ -38,3 +38,16 @@ def clean_area(text: str | None) -> float | None:
         logging.warning(f"Nieznana wartość powierzchni {text}. Przypisano wartość None")
         return None
     return float(digits)
+
+
+def clean_price(text: str | None) -> int | None:
+    """Czyści wartość z ceną. Zwraca wartość int, jeśli jest liczba, w przeciwnym razie None"""
+    if text is None:
+        return None
+    digits = re.sub(r"[^\d.]+", "", text.replace(",", "."))
+
+    if not digits:
+        logging.warning(f"Nieznana wartość ceny {text}. Przypisano wartość None")
+        return None
+    price = float(digits)
+    return int(round(price))

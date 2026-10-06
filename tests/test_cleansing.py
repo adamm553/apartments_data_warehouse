@@ -1,5 +1,5 @@
 import pytest
-from apartments.cleansing import clean_floor, clean_rooms, clean_area
+from apartments.cleansing import clean_floor, clean_rooms, clean_area, clean_price
 
 
 @pytest.mark.parametrize(
@@ -66,6 +66,28 @@ def test_clean_area(area, expected):
 
     # Act
     result = clean_area(area)
+
+    # Assert
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    "price, expected",
+    [
+        ("1\xa0179\xa0000\xa0zł", 1179000),
+        ("1\xa0339\xa0038,30\xa0zł", 1339038),
+        (None, None),
+        ("Zapytaj o cenę", None),
+    ],
+    ids=["normal_price", "round_price", "no_price", "string_as_price"],
+)
+def test_clean_price(price, expected):
+    """Tekst z ceną zwraca cenę w formacie int"""
+    # Arrange
+
+
+    # Act 
+    result = clean_price(price)
 
     # Assert
     assert result == expected
