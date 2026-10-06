@@ -1,5 +1,6 @@
 import pytest
-from apartments.cleansing import clean_floor, clean_rooms, clean_area, clean_price, clean_street
+import pandas as pd
+from apartments.cleansing import clean_floor, clean_rooms, clean_area, clean_price, clean_street, clean_offers
 
 
 @pytest.mark.parametrize(
@@ -97,3 +98,46 @@ def test_clean_street(street, expected):
 
     # Assert
     assert result == expected
+
+
+def test_clean_offers():
+    # Arrange
+    base_offer = pd.DataFrame([
+        {
+        "id": 1,
+        "bk": "4Jd67",
+        "tytul": "Fajowe mieszkanko kukirina okekel monsterki",
+        "cena": "399\xa0999,99\xa0zł",
+        "pokoje": "4 pokoje",
+        "powierzchnia": "67 m²",
+        "ulica": "ul. Okekela",
+        "dzielnica": "Sigmowice",
+        "miasto": "Katowice",
+        "piętro": "3 piętro",
+        "data_dodania": '2026-10-05',
+        },
+    ])
+
+    expected_base_offer = pd.DataFrame([
+        {
+            "bk": "4Jd67",
+            "tytul": "Fajowe mieszkanko kukirina okekel monsterki",
+            "cena": 400000,
+            "pokoje": 4,
+            "powierzchnia": 67.0,
+            "ulica": "Okekela",
+            "dzielnica": "Sigmowice",
+            "miasto": "Katowice",
+            "piętro": 3,
+        },
+    ])
+
+    raw_df_1 = {**base_offer, "miasto": "Gliwice", "bk": "5JP42"}
+    expected_df_1 = {**expected_base_offer}
+
+
+    # Act
+    cleansed_df = clean_offers(base_offer)
+
+    # Assert
+    assert cleansed_df == expected_base_offer
