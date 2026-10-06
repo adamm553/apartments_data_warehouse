@@ -194,4 +194,5 @@ python3 -m pytest -v       # z nazwą każdego testu
 - SCD2 zakłada maksymalnie jedną zmianę oferty dziennie (`UNIQUE (bk, valid_to)`). Druga zmiana tej samej oferty tego samego dnia (np. rerun po zmianie reguł czyszczenia) kończy się błędem `UniqueViolation`; transakcja jest wtedy wycofywana. Planowane: nadpisywanie wersji utworzonej tego samego dnia zamiast jej zamykania.
 - `load_data` wstawia `tuple(oferta.values())`, czyli zależy od **kolejności kluczy** w słowniku z `parse_offer` (musi odpowiadać kolejności kolumn w `INSERT`). Testy tego nie wychwycą, bo `==` na słownikach ignoruje kolejność. Planowane: odwoływanie się do kluczy po nazwie.
 - Sanity check liczby ofert przed aktualizacją silver (ochrona przed zamknięciem wszystkich ofert przy nieudanym scrapingu).
+- Oferty inwestycji deweloperskich (zakresy typu „40-65 m²”, „2-4 pokoje”) są odrzucane w stagingu — wymagają innego sposobu scrapowania. Planowane: pobieranie ich z osobnego źródła (rynek pierwotny) jako ćwiczenie integracji danych z wielu źródeł.
 - Kolejne raporty gold: najdłużej wiszące oferty, zmiany cen.

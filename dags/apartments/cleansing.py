@@ -1,5 +1,6 @@
 import re
 import logging
+import pandas as pd
 
 
 def clean_floor(text: str | None) -> int | None:
@@ -57,6 +58,11 @@ def clean_street(text: str | None) -> str | None:
     """Czyści wartość z ulicą. Usuwa prefix (jeśli istnieje) i zwraca string jeśli jest wartość. Jeśli nie ma to zwraca None"""
     if text is None:
         return None
-    street = text.strip().removeprefix("ul. ")
+    street = text.strip().removeprefix("ul.")
 
     return street
+
+
+def clean_offer(df: pd.DataFrame) -> pd.DataFrame:
+    """Przyjmuje dataframe, czyści go przy pomocy funkcji pomocninczych (clean_floor, clean_rooms, clean_area, clean_price, clean_street), usuwa wiersze, gdzie powierzchnia albo pokoje zawierają "-" i zwraca nowy dataframe"""
+    ...
