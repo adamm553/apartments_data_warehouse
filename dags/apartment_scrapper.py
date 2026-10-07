@@ -7,6 +7,7 @@ from apartments.notifications import send_telegram, notify_success, notify_failu
 from apartments.scraping import fetch_offers
 from apartments.parsing import parse_offers
 from apartments.cleansing import clean_offers
+from apartments.sql_loader import load_sql
 
 
 
@@ -81,52 +82,9 @@ def apartment_scrapper():
     def process_silver_layer(**kwargs):
         data_uruchomienia = kwargs.get("ds")
         hook = PostgresHook(postgres_conn_id='my_postgres_conn')
-        create_sql = """
-        CREATE TABLE IF NOT EXISTS apartments_silver (
-                        id SERIAL PRIMARY KEY,
-                        BK varchar,
-                        tytul varchar,
-                        cena integer,
-                        pokoje integer,
-                        powierzchnia double precision,
-                        ulica varchar,
-                        dzielnica varchar,
-                        miasto varchar,
-                        piętro integer,
-                        valid_from date,
-                        valid_to date,
-                        UNIQUE(BK, valid_to)    
-        );"""
-
-        update_sql = """
-        UPDATE apartments_silver s
-        SET valid_to = %(data)s
-        WHERE s.valid_to = '9999-12-31'
-            AND NOT EXISTS (
-            SELECT 1
-            FROM stg_apartments st
-            WHERE st.bk = s.bk
-                AND st.cena IS NOT DISTINCT FROM s.cena
-                AND st.tytul IS NOT DISTINCT FROM s.tytul
-                AND st.pokoje IS NOT DISTINCT FROM s.pokoje
-                AND st.powierzchnia IS NOT DISTINCT FROM s.powierzchnia
-                AND st.ulica IS NOT DISTINCT FROM s.ulica
-                AND st.dzielnica IS NOT DISTINCT FROM s.dzielnica
-                AND st.miasto IS NOT DISTINCT FROM s.miasto
-                AND st.piętro IS NOT DISTINCT FROM s.piętro );
-        """
-
-        insert_sql = """
-        INSERT INTO apartments_silver (BK, tytul, cena, pokoje, powierzchnia, ulica, dzielnica, miasto, piętro, valid_from, valid_to)
-        SELECT 
-            st.BK, st.tytul, st.cena, st.pokoje, st.powierzchnia, st.ulica, st.dzielnica, st.miasto, st.piętro, %(data)s, '9999-12-31'
-        FROM stg_apartments st
-        WHERE NOT EXISTS (
-            SELECT 1 
-            FROM apartments_silver s
-            WHERE s.bk = st.bk
-                AND s.valid_to = '9999-12-31');
-        """
+        create_sql = load_sql("silver_create.sql")
+        update_sql = load_sql("silver_update.sql")
+        insert_sql = load_sql("silver_insert.sql")
 
         # update jest wykonywany najpierw po to, zeby potencjalnie zamknąć rekordy które znikają, wstawiając w valid_to datę kończącą. Inaczej proces moze być źle rozpoznany. 
         hook.run([create_sql, update_sql, insert_sql], parameters={"data":data_uruchomienia})
