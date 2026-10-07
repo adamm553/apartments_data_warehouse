@@ -2,11 +2,11 @@ from airflow.decorators import dag, task
 from datetime import datetime, timedelta
 
 import pandas as pd 
-import logging
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from apartments.notifications import send_telegram, notify_success, notify_failure
 from apartments.scraping import fetch_offers
 from apartments.parsing import parse_offers
+from apartments.cleansing import clean_offers
 
 
 
@@ -68,40 +68,9 @@ def apartment_scrapper():
         engine = hook.get_sqlalchemy_engine()
         df = pd.read_sql_query("SELECT * FROM apartments_bronze WHERE data_dodania = %(data)s", con=engine, params={"data": data_uruchomienia})
 
-        #powierzchnia
-        df = df[~df['powierzchnia'].str.contains('-')]
-        df['powierzchnia'] = df['powierzchnia'].str.replace("m²", "")
-        df['powierzchnia'] = df['powierzchnia'].str.replace(",", ".").str.strip()
-        df['powierzchnia'] = df['powierzchnia'].astype(float)
-
-        #pokoje
-        df = df[~df['pokoje'].str.contains('-')]
-        df['pokoje'] = df['pokoje'].str.replace(r"\D+", "", regex=True)
-        df['pokoje'] = df['pokoje'].astype("int")
-
-        #cena
-        df['cena'] = df['cena'].str.replace(r"[^\d,]+", "", regex=True)
-        df['cena'] = df['cena'].str.replace(",", '.')
-        df['cena'] = pd.to_numeric(df['cena'], downcast="integer", errors="coerce")
-        df['cena'] = df['cena'].round()
-
-
-        #piętro 
-        df['piętro'] = df['piętro'].str.replace("parter", "0")
-        df['piętro'] = df['piętro'].str.replace("Brak danych", "-1")
-        df['piętro'] = df['piętro'].str.replace("+", "")
-        df['piętro'] = df['piętro'].str.replace(r"\D+", "", regex=True)
-        df['piętro'] = df['piętro'].astype(int)
-
-        #adresy
-        df = df[df["miasto"]=="Katowice"]
-
-        #ulica
-        df['ulica'] = df['ulica'].str.replace("ul.", "").str.strip()
-        logging.info(df['ulica'].head())
-
-        df = df.drop(["id", "data_dodania"], axis=1)
-        df.to_sql(
+        cleaned_df = clean_offers(df)
+        
+        cleaned_df.to_sql(
             name="stg_apartments",
             con=engine,
             if_exists="replace",

@@ -93,7 +93,7 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 | `extract_data` | Wywołuje `scraping.fetch_offers()`. Zwraca (XCom `return_value`) listę HTML ofert, a liczbę unikalnych ofert zapisuje do XCom pod kluczem `offer_count`. |
 | `transform_data` | Wywołuje `parsing.parse_offers(htmls, ds)`: parsuje HTML każdej oferty (cena, pokoje, powierzchnia, adres, piętro), pomija oferty bez ID, z niepełnym adresem i duplikaty. Wartości zostają surowym tekstem — konwersja typów dzieje się dopiero w `create_staging_table`. |
 | `load_data` | Zapisuje oferty do `apartments_bronze` (upsert po `bk` + data). |
-| `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, konwertuje typy, filtruje Katowice i zapisuje do `stg_apartments`. |
+| `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, wywołuje `cleansing.clean_offers(df)` (filtry + konwersja typów) i zapisuje wynik do `stg_apartments`. |
 | `process_silver_layer` | Aktualizuje historię SCD2 w jednej transakcji: najpierw zamyka zmienione i zniknięte oferty (`UPDATE`), potem wstawia nowe i zmienione (`INSERT`). Kolejność jest istotna. |
 | `process_gold_layer` | Tworzy (jeśli nie istnieje) i odświeża widok zmaterializowany gold. |
 | `send_recommendations` | Tworzy/aktualizuje widok `gold_recommended_offers`, pobiera z niego oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram jako jedną wiadomość: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
@@ -107,7 +107,7 @@ dags/
     ├── scraping.py           pobieranie stron wyników z Otodom
     ├── notifications.py      wiadomości na Telegram, callbacki DAG-a
     ├── parsing.py            parsowanie HTML ofert do słowników (surowy tekst)
-    ├── cleansing.py          (w trakcie refaktoru) czyszczenie danych
+    ├── cleansing.py          czyszczenie danych do stagingu (tekst → liczby)
     └── sql/                  (w trakcie refaktoru) zapytania SQL warstw silver i gold
 ```
 
@@ -135,6 +135,21 @@ Używany przez `scraping.py` (wykrywanie końca stronicowania po ID ofert) i prz
 | `parse_offer(html, ds) -> dict \| None` | Parsuje HTML jednej oferty do słownika z kluczami `ID, Tytuł, Cena, Pokoje, Powierzchnia, Ulica, Dzielnica, Miasto, Piętro, Data dodania` (`Data dodania` = `ds`). Wartości to surowy tekst z HTML-a. Zwraca `None`, gdy oferta nie ma ID albo adres ma mniej niż 3 części. Brakujące pola: `Cena`/`Pokoje`/`Powierzchnia`/`Tytuł` → `None`, `Ulica` → `None` (adres z 3 częściami), `Piętro` → `"Brak danych"` (rozpoznaje też „parter”, bez względu na wielkość liter). |
 | `parse_offers(htmls, ds) -> list[dict]` | Wywołuje `parse_offer` dla każdego HTML-a, pomija odrzucone oferty i duplikaty ID (loguje ID duplikatu). Zachowuje kolejność wejścia. Dla pustej listy zwraca `[]`. |
 
+
+### `apartments/cleansing.py`
+
+Bez Airflow i bez bazy: dostaje i zwraca DataFrame / pojedyncze wartości. Odczyt z bronze i zapis do stagingu zostają w tasku (wzorzec *functional core, imperative shell*).
+
+| Funkcja | Opis |
+|---|---|
+| `clean_price(text) -> int \| None` | Cena w złotych, zaokrąglona. |
+| `clean_area(text) -> float \| None` | Powierzchnia w m². |
+| `clean_rooms(text) -> int \| None` | Liczba pokoi. |
+| `clean_floor(text) -> int \| None` | Piętro: parter = 0, `Brak danych` = -1. |
+| `clean_street(text) -> str \| None` | Ulica bez prefiksu `ul.`. |
+| `clean_offers(df) -> DataFrame` | Filtruje wiersze (zakresy `-`, tylko Katowice), stosuje funkcje `clean_*` do kolumn (`Series.map`), usuwa `id` i `data_dodania`, resetuje indeks. |
+
+Szczegółowe reguły: sekcja „Czyszczenie danych (staging)”. Uwaga: pomiar pokazał, że `map` z funkcjami Pythona jest przy ~3000 wierszy tak samo szybki jak wersja wektorowa pandas (ok. 3 ms), więc wybrano wersję łatwiejszą do testowania.
 ### `apartments/notifications.py`
 
 | Funkcja | Opis |
@@ -146,13 +161,20 @@ Używany przez `scraping.py` (wykrywanie końca stronicowania po ID ofert) i prz
 
 ## Czyszczenie danych (staging)
 
-| Kolumna | Format źródłowy | Reguła |
-|---|---|---|
-| `cena` | `1 339 038,30 zł` (separator tysięcy to twarda spacja `\xa0`) | usunięcie wszystkiego oprócz cyfr i przecinka (`[^\d,]+`), przecinek → kropka, konwersja na liczbę, zaokrąglenie do pełnych złotych |
-| `powierzchnia` | `128,63 m²` | usunięcie `m²`, przecinek → kropka, `float` |
-| `pokoje` | `6 pokoi` | same cyfry, `int` |
-| `piętro` | `parter`, `3 piętro`, `10+ piętro` | `parter` → 0, brak danych → -1, same cyfry |
-| `ulica` | `ul. Michała Ossowskiego` | usunięcie `ul.` i białych znaków z brzegów |
+Reguły są zaimplementowane w `dags/apartments/cleansing.py` (funkcje `clean_*`, pokryte testami w `tests/test_cleansing.py`). Brak wartości w bronze (`None`) daje `NULL` w stagingu.
+
+| Kolumna | Format źródłowy | Reguła | Brak / nieznany format |
+|---|---|---|---|
+| `cena` | `1 339 038,30 zł` (separator tysięcy to twarda spacja `\xa0`) | zostają cyfry i separator dziesiętny, przecinek → kropka, zaokrąglenie do pełnych złotych (`round`, czyli zaokrąglanie bankierskie: `100,50` → 100), `int` | `NULL` (np. „Zapytaj o cenę”), z ostrzeżeniem w logu |
+| `powierzchnia` | `128,63 m²` | przecinek → kropka, zostają cyfry i kropka, `float` | `NULL`, z ostrzeżeniem |
+| `pokoje` | `6 pokoi` | same cyfry, `int` | `NULL`, z ostrzeżeniem |
+| `piętro` | `parter`, `3 piętro`, `10+ piętro`, `Brak danych` | parter (bez względu na wielkość liter) → 0, `Brak danych` → -1, w pozostałych przypadkach same cyfry | -1; dla nieznanego formatu (np. „suterena”) dodatkowo ostrzeżenie w logu |
+| `ulica` | `ul. Michała Ossowskiego` | usunięcie prefiksu `ul.` z początku i białych znaków z brzegów | `NULL` |
+
+Filtry wierszy (stosowane do surowego tekstu, **przed** czyszczeniem wartości):
+- odrzucane są oferty, w których `powierzchnia` lub `pokoje` zawierają `-` (inwestycje deweloperskie z zakresami, np. `40-65 m²`; po czyszczeniu dałyby `4065.0`),
+- zostają tylko oferty z `miasto = 'Katowice'`,
+- usuwane są kolumny `id` i `data_dodania`.
 
 > Każda zmiana reguł czyszczenia zmienia wartości porównywane w SCD2, więc przy kolejnym runie wszystkie dotknięte oferty zostaną uznane za „zmienione”. Po takiej zmianie w fazie testów najprościej wyczyścić `apartments_silver` (`TRUNCATE`) i zbudować historię od nowa.
 
@@ -194,5 +216,7 @@ python3 -m pytest -v       # z nazwą każdego testu
 - SCD2 zakłada maksymalnie jedną zmianę oferty dziennie (`UNIQUE (bk, valid_to)`). Druga zmiana tej samej oferty tego samego dnia (np. rerun po zmianie reguł czyszczenia) kończy się błędem `UniqueViolation`; transakcja jest wtedy wycofywana. Planowane: nadpisywanie wersji utworzonej tego samego dnia zamiast jej zamykania.
 - `load_data` wstawia `tuple(oferta.values())`, czyli zależy od **kolejności kluczy** w słowniku z `parse_offer` (musi odpowiadać kolejności kolumn w `INSERT`). Testy tego nie wychwycą, bo `==` na słownikach ignoruje kolejność. Planowane: odwoływanie się do kluczy po nazwie.
 - Sanity check liczby ofert przed aktualizacją silver (ochrona przed zamknięciem wszystkich ofert przy nieudanym scrapingu).
+- `clean_street` usuwa tylko prefiks `ul.`; aleje (`al.`), place (`pl.`) i osiedla (`os.`) zachowują prefiks, więc ta sama ulica może pojawić się w dwóch wariantach, jeśli Otodom zapisze ją niespójnie.
+- Tekst `"Brak danych"` jest zapisywany w `parse_offer` i rozpoznawany w `clean_floor` (ten sam literał w dwóch modułach). Planowane: wspólna stała.
 - Oferty inwestycji deweloperskich (zakresy typu „40-65 m²”, „2-4 pokoje”) są odrzucane w stagingu — wymagają innego sposobu scrapowania. Planowane: pobieranie ich z osobnego źródła (rynek pierwotny) jako ćwiczenie integracji danych z wielu źródeł.
 - Kolejne raporty gold: najdłużej wiszące oferty, zmiany cen.
