@@ -40,22 +40,8 @@ def apartment_scrapper():
     def load_data(dane: list):
         dane_do_bazy = [tuple(x.values()) for x in dane]
         hook = PostgresHook(postgres_conn_id='my_postgres_conn')
-        hook.run("""
-            CREATE TABLE IF NOT EXISTS apartments_bronze (
-                id serial primary key,
-                BK varchar,
-                tytul varchar,
-                cena varchar,
-                pokoje varchar,
-                powierzchnia varchar,
-                ulica varchar,
-                dzielnica varchar,
-                miasto varchar,
-                piętro varchar,
-                data_dodania timestamp,
-                UNIQUE(BK, data_dodania) 
-            )
-        """)
+        bronze_create = load_sql("bronze_create.sql")
+        hook.run(bronze_create)
         hook.insert_rows(table="apartments_bronze", 
                         rows=dane_do_bazy, 
                         replace=True,
@@ -93,20 +79,7 @@ def apartment_scrapper():
     def process_gold_layer():
         hook = PostgresHook(postgres_conn_id='my_postgres_conn')
         # zmiana logiki wymaga ręcznego DROP MATERIALIZED VIEW
-        create_sql = """
-        CREATE MATERIALIZED VIEW IF NOT EXISTS gold_new_offers_by_district AS 
-        WITH pierw AS (
-        SELECT bk, min(valid_from) AS najst_data
-        FROM apartments_silver
-        GROUP BY bk)
-
-        SELECT t.dzielnica, p.najst_data, count(*) AS liczba_ofert 
-        FROM pierw p
-        INNER JOIN apartments_silver t 
-        ON p.bk = t.bk AND t.valid_from = p.najst_data
-        GROUP BY t.dzielnica, p.najst_data;
-        """
-
+        create_sql = load_sql("gold_new_offers_by_district.sql")
         refresh_sql = """
         REFRESH MATERIALIZED VIEW gold_new_offers_by_district;
         """
@@ -118,22 +91,7 @@ def apartment_scrapper():
         data_uruchomienia = kwargs.get("ds")
         hook = PostgresHook(postgres_conn_id='my_postgres_conn')
 
-        create_view_sql = """
-            CREATE OR REPLACE VIEW gold_recommended_offers AS 
-            WITH pierw AS (
-            SELECT bk, min(valid_from) AS najst_data
-            FROM apartments_silver
-            GROUP BY bk)
-    
-            SELECT p.bk, ap.tytul, ap.cena, ap.powierzchnia, ap.dzielnica, p.najst_data as pierwsza_data_dodania FROM pierw p
-            inner join apartments_silver ap on p.bk = ap.bk
-            where ap.valid_from = p.najst_data 
-            and ap.valid_to = '9999-12-31'
-            and ap.cena between 350000 and 450000
-            and ap.pokoje = 3
-            and ap.powierzchnia between 40 and 55
-            and ap.dzielnica in ('Dąb', 'Osiedle Witosa', 'Giszowiec', 'Osiedle Tysiąclecia', 'Ligota-Panewniki', 'Koszutka', 'Osiedle Paderewskiego-Muchowiec', 'Wełnowiec-Józefowiec', 'Piotrowice-Ochojec', 'Załęska Hałda-Brynów');
-        """
+        create_view_sql = load_sql("gold_recommended_offers.sql")
         hook.run(create_view_sql)
 
         select_sql = """

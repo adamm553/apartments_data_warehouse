@@ -108,7 +108,12 @@ dags/
     ├── notifications.py      wiadomości na Telegram, callbacki DAG-a
     ├── parsing.py            parsowanie HTML ofert do słowników (surowy tekst)
     ├── cleansing.py          czyszczenie danych do stagingu (tekst → liczby)
-    └── sql/                  (w trakcie refaktoru) zapytania SQL warstw silver i gold
+    ├── sql_loader.py         wczytywanie zapytań z katalogu sql/
+    └── sql/                  zapytania SQL (DDL i transformacje bronze/silver/gold)
+        ├── bronze_create.sql
+        ├── silver_create.sql, silver_update.sql, silver_insert.sql
+        ├── gold_new_offers_by_district.sql
+        └── gold_recommended_offers.sql
 ```
 
 Zasada podziału: moduły w `apartments/` nie importują Airflow (wyjątek: `notifications.py`, który czyta Airflow Variables). Taski w DAG-u tylko wywołują funkcje z modułów i obsługują XCom. Dzięki temu logikę można uruchomić i przetestować w zwykłym Pythonie, np.:
@@ -150,6 +155,16 @@ Bez Airflow i bez bazy: dostaje i zwraca DataFrame / pojedyncze wartości. Odczy
 | `clean_offers(df) -> DataFrame` | Filtruje wiersze (zakresy `-`, tylko Katowice), stosuje funkcje `clean_*` do kolumn (`Series.map`), usuwa `id` i `data_dodania`, resetuje indeks. |
 
 Szczegółowe reguły: sekcja „Czyszczenie danych (staging)”. Uwaga: pomiar pokazał, że `map` z funkcjami Pythona jest przy ~3000 wierszy tak samo szybki jak wersja wektorowa pandas (ok. 3 ms), więc wybrano wersję łatwiejszą do testowania.
+
+### `apartments/sql_loader.py` i `apartments/sql/`
+
+Zapytania SQL leżą w osobnych plikach `.sql` (podświetlanie składni, można je uruchomić ręcznie w konsoli Neon). Parametry w stylu `%(data)s` zostają w plikach i są podstawiane przez `hook.run(..., parameters=...)`. Krótkie zapytania (`REFRESH MATERIALIZED VIEW`, `SELECT` w `create_staging_table`) zostały w kodzie tasków.
+
+| Element | Opis |
+|---|---|
+| `SQL_DIR` | Katalog `apartments/sql/`, wyznaczony względem pliku modułu (`Path(__file__)`), a nie bieżącego katalogu procesu. Dzięki temu działa w workerze Airflow niezależnie od tego, gdzie proces wystartował. |
+| `load_sql(name, directory=SQL_DIR) -> str` | Zwraca treść pliku `directory/name` (UTF-8). Rzuca `FileNotFoundError`, gdy pliku nie ma, i `ValueError` z nazwą pliku, gdy plik jest pusty lub zawiera same białe znaki (zamiast mało czytelnego `can't execute an empty query` z Postgresa). Parametr `directory` służy do testów (`tmp_path`). |
+
 ### `apartments/notifications.py`
 
 | Funkcja | Opis |
