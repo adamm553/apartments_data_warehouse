@@ -102,8 +102,7 @@ def test_clean_street(street, expected):
 
 def test_clean_offers():
     # Arrange
-    base_offer = pd.DataFrame([
-        {
+    base_offer = {
         "id": 1,
         "bk": "4Jd67",
         "tytul": "Fajowe mieszkanko kukirina okekel monsterki",
@@ -115,10 +114,10 @@ def test_clean_offers():
         "miasto": "Katowice",
         "piętro": "3 piętro",
         "data_dodania": '2026-10-05',
-        },
-    ])
+    }
 
-    expected_base_offer = pd.DataFrame([
+
+    expected_df = pd.DataFrame([
         {
             "bk": "4Jd67",
             "tytul": "Fajowe mieszkanko kukirina okekel monsterki",
@@ -132,12 +131,21 @@ def test_clean_offers():
         },
     ])
 
-    raw_df_1 = {**base_offer, "miasto": "Gliwice", "bk": "5JP42"}
-    expected_df_1 = {**expected_base_offer}
+    raw_df = pd.DataFrame([
+        base_offer,
+        {**base_offer, "bk": "5JP42", "miasto": "Gliwice"},
+        {**base_offer, "bk": "67ABC", "powierzchnia": "43-67 m²"},
+        {**base_offer, "bk": "3QRW3", "pokoje": "6-7 pokoi"},
+    ])
 
 
     # Act
-    cleansed_df = clean_offers(base_offer)
+    cleansed_df = clean_offers(raw_df)
 
     # Assert
-    assert cleansed_df == expected_base_offer
+    pd.testing.assert_frame_equal(cleansed_df, expected_df)
+
+
+def test_clean_floor_known_value_does_not_log(caplog):
+    clean_floor("Brak danych")
+    assert caplog.records == []
