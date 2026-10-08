@@ -257,8 +257,26 @@ Wartości zmiennych trzymaj w `dbt/.env` (plik jest ignorowany przez gita) w pos
 | `models/sources.yml` | źródła ładowane przez Airflow (dbt ich nie tworzy): `stg_apartments`, `apartments_silver` (grupa `otodom`) |
 | `models/gold/` | modele warstwy gold, materializowane jako widoki (`+materialized: view` w `dbt_project.yml`) |
 | `gold_new_offers_by_district_dbt` | odpowiednik widoku `gold_new_offers_by_district`: liczba ofert, które pojawiły się po raz pierwszy, per dzielnica i dzień |
+| `snapshots/apartments_snapshot.yml` → `apartments_silver_dbt` | odpowiednik ręcznego SCD2 w `apartments_silver` (snapshot dbt) |
 
-Uruchomienie modelu: `dbt run --select gold_new_offers_by_district_dbt`.
+Uruchomienie modelu: `dbt run --select gold_new_offers_by_district_dbt`. Uruchomienie snapshotu: `dbt snapshot`.
+
+### Snapshot `apartments_silver_dbt` (SCD2)
+
+Historia ofert budowana przez dbt ze źródła `stg_apartments`. Mapowanie na ręczne SCD2 z `dags/apartments/sql/silver_*.sql`:
+
+| Ręczne SCD2 | Snapshot dbt |
+|---|---|
+| klucz `bk` | `unique_key: bk` |
+| porównanie kolumn (`IS NOT DISTINCT FROM`) | `strategy: check`, `check_cols`: cena, tytul, pokoje, powierzchnia, ulica, dzielnica, miasto, piętro |
+| `valid_from` / `valid_to` | `dbt_valid_from` / `dbt_valid_to` (`timestamp`) |
+| `valid_to = '9999-12-31'` dla wersji aktualnej | `dbt_valid_to_current: "'9999-12-31'::timestamp"` |
+| zamykanie ofert, które zniknęły ze stagingu | `hard_deletes: invalidate` |
+
+Strategia `check`, a nie `timestamp`: Otodom nie podaje daty modyfikacji oferty, a data pobrania zmienia się codziennie dla każdej oferty, więc zmianę da się wykryć tylko przez porównanie wartości.
+
+> Różnica względem ręcznego SCD2: `dbt_valid_from` to czas uruchomienia `dbt snapshot`, a nie data logiczna runu Airflow (`ds`). Przy codziennych runach daty są zgodne, ale przy backfillu historia zostałaby przesunięta. Do rozwiązania przy integracji dbt z Airflow.
+
 
 ## Testy
 

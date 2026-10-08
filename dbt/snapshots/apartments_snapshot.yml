@@ -1,0 +1,9 @@
+snapshots:
+  - name: apartments_silver_dbt
+    relation: source('otodom', 'stg_apartments')
+    config: 
+      unique_key: bk
+      strategy: check
+      check_cols: [cena, tytul, pokoje, powierzchnia, ulica, dzielnica, miasto, piętro]
+      hard_deletes: invalidate
+      dbt_valid_to_current: "'9999-12-31'::timestamp"
