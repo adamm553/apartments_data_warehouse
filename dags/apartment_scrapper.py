@@ -12,7 +12,8 @@ from apartments.sql_loader import load_sql
 
 @dag(
     schedule_interval="@daily",
-    start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),
+    # start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2025, 1, 1, tzinfo=datetime.timezone.utc),
     catchup=False,
     default_args={"retries": 1, "retry_delay": timedelta(minutes=5)},
     tags=["etl", "python"],

@@ -29,3 +29,23 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check dags tests
       - run: ruff format --check dags tests
+
+  dag-import:
+    needs: [pytest, lint]
+    runs-on: ubuntu-latest
+    env:
+      AIRFLOW_VERSION: "2.10.1"
+      PYTHON_VERSION: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install Airflow (constraints)
+        run: >
+          pip install "apache-airflow[postgres]==${AIRFLOW_VERSION}"
+          --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
+      - run: pip install -r requirements-dev.txt
+      - name: Check Airflow version
+        run: python -c "import airflow; assert airflow.__version__ == '${AIRFLOW_VERSION}', airflow.__version__"
+      - run: python -m pytest tests/test_dag_import.py -v -rs
