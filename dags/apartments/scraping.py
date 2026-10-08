@@ -27,7 +27,7 @@ def fetch_offers(max_pages: int = MAX_PAGES) -> tuple[list[str], int]:
         result = requests.get(url, headers=HEADERS, timeout=10)
         result.raise_for_status()
         doc = BeautifulSoup(result.content, "html.parser")
-        oferty = doc.find_all('article')
+        oferty = doc.find_all("article")
         id_strony = get_apartment_ids(oferty)
 
         nowe_id = id_strony - seen_ids
@@ -38,8 +38,9 @@ def fetch_offers(max_pages: int = MAX_PAGES) -> tuple[list[str], int]:
         seen_ids.update(id_strony)
         page += 1
     else:
-        logger.warning(f"Osiągnięto limit max_pages={max_pages}, nie wszystkie strony mogły zostać pobrane.")
- 
+        logger.warning(
+            f"Osiągnięto limit max_pages={max_pages}, nie wszystkie strony mogły zostać pobrane."
+        )
+
     logger.info(f"Znaleziono {len(lista_mieszkan)} ofert.")
     return [str(x) for x in lista_mieszkan], len(seen_ids)
-    

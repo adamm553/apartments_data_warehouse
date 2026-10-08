@@ -5,6 +5,7 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+
 def clean_floor(text: str | None) -> int | None:
     """Czyści wartość z piętrem. Zwraca numer piętra, parter jako 0 albo brak piętra jako -1"""
     if text is None:
@@ -69,16 +70,15 @@ def clean_street(text: str | None) -> str | None:
 
 def clean_offers(df: pd.DataFrame) -> pd.DataFrame:
     """Przyjmuje surowy dataframe z mieszkaniami, czyści go przy pomocy funkcji pomocninczych (clean_floor, clean_rooms, clean_area, clean_price, clean_street), usuwa wiersze, gdzie powierzchnia albo pokoje zawierają "-" i zwraca nowy dataframe. Usuwa kolumny id i data_dodania. Daje filtr miasta."""
-    df = df[~df['powierzchnia'].str.contains('-', na=False)]
-    df = df[~df['pokoje'].str.contains('-', na=False)]
+    df = df[~df["powierzchnia"].str.contains("-", na=False)]
+    df = df[~df["pokoje"].str.contains("-", na=False)]
     df = df[df["miasto"] == "Katowice"]
     df = df.copy().reset_index(drop=True)
-    df['piętro'] = df['piętro'].map(clean_floor)
-    df['pokoje'] = df['pokoje'].map(clean_rooms)
-    df['powierzchnia'] = df['powierzchnia'].map(clean_area)
-    df['cena'] = df['cena'].map(clean_price)
-    df['ulica'] = df['ulica'].map(clean_street)
+    df["piętro"] = df["piętro"].map(clean_floor)
+    df["pokoje"] = df["pokoje"].map(clean_rooms)
+    df["powierzchnia"] = df["powierzchnia"].map(clean_area)
+    df["cena"] = df["cena"].map(clean_price)
+    df["ulica"] = df["ulica"].map(clean_street)
     df = df.drop(columns=["id", "data_dodania"])
-    
 
     return df

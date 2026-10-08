@@ -4,13 +4,14 @@ from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 
+
 def get_apartment_id(article) -> str | None:
-    link_tag = article.find('a')
+    link_tag = article.find("a")
     if not link_tag:
         return None
-    href = link_tag.get('href', '')
-    if '-ID' in href:
-        apartment_id = href.split('-ID')[-1]
+    href = link_tag.get("href", "")
+    if "-ID" in href:
+        apartment_id = href.split("-ID")[-1]
         if apartment_id:
             return apartment_id
     return None
@@ -32,28 +33,26 @@ def parse_offer(html: str, ds: str) -> dict | None:
     bk = get_apartment_id(soup)
     if bk is None:
         return None
-    
+
     cena = None
     pokoje = None
     powierzchnia = None
     tytul = None
     roz_adres = []
 
-    price_span = soup.find('span', attrs={'data-sentry-element': 'MainPrice'})
+    price_span = soup.find("span", attrs={"data-sentry-element": "MainPrice"})
     if price_span:
         cena = price_span.get_text(strip=True)
 
-    
-
-    rooms = soup.find('span', string=lambda t: t and 'pok' in t)
+    rooms = soup.find("span", string=lambda t: t and "pok" in t)
     if rooms:
         pokoje = rooms.get_text(strip=True)
 
-    area = soup.find('span', string=lambda t: t and 'm²' in t and "zł" not in t)
+    area = soup.find("span", string=lambda t: t and "m²" in t and "zł" not in t)
     if area:
         powierzchnia = area.get_text(strip=True)
 
-    address = soup.find('p', attrs={'data-sentry-component': "Address"})
+    address = soup.find("p", attrs={"data-sentry-component": "Address"})
     if address:
         adres = address.get_text(strip=True)
         roz_adres = [part.strip() for part in adres.split(",")]
@@ -67,30 +66,29 @@ def parse_offer(html: str, ds: str) -> dict | None:
     else:
         ulica = None
 
-    floor_tag = soup.find('span', string=lambda t: t and 'piętro' in t)
+    floor_tag = soup.find("span", string=lambda t: t and "piętro" in t)
 
     if floor_tag:
         pietro = floor_tag.get_text(strip=True)
     else:
-        parter_tag = soup.find('span', string=lambda t: t and 'parter' in t.lower())
+        parter_tag = soup.find("span", string=lambda t: t and "parter" in t.lower())
         pietro = parter_tag.get_text(strip=True) if parter_tag else "Brak danych"
 
-
-    title_tag = soup.find('p', attrs={'data-cy': 'listing-item-title'})
+    title_tag = soup.find("p", attrs={"data-cy": "listing-item-title"})
     if title_tag:
         tytul = title_tag.get_text(strip=True)
 
     return {
-        'ID': bk,
-        'Tytuł': tytul,
-        'Cena': cena,
+        "ID": bk,
+        "Tytuł": tytul,
+        "Cena": cena,
         "Pokoje": pokoje,
         "Powierzchnia": powierzchnia,
         "Ulica": ulica,
         "Dzielnica": roz_adres[-3],
         "Miasto": roz_adres[-2],
         "Piętro": pietro,
-        "Data dodania": ds
+        "Data dodania": ds,
     }
 
 
@@ -103,10 +101,10 @@ def parse_offers(htmls: list[str], ds: str) -> list[dict]:
         if offer is None:
             continue
 
-        if offer['ID'] in seen_ids:
+        if offer["ID"] in seen_ids:
             logger.info(f"Oferta {offer['ID']} jest juz w zbiorze")
             continue
-        seen_ids.add(offer['ID'])
+        seen_ids.add(offer["ID"])
         offers.append(offer)
 
     return offers
