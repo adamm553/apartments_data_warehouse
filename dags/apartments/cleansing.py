@@ -1,6 +1,9 @@
-import re
 import logging
+import re
+
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 
 def clean_floor(text: str | None) -> int | None:
@@ -14,7 +17,7 @@ def clean_floor(text: str | None) -> int | None:
     if text == "Brak danych":
         return -1
     if not digits:
-        logging.warning(f"Nieznany format piętra {text}. Przypisano wartość -1")
+        logger.warning(f"Nieznany format piętra {text}. Przypisano wartość -1")
         return -1
     return int(digits)
 
@@ -26,7 +29,7 @@ def clean_rooms(text: str | None) -> int | None:
     digits = re.sub(r"\D", "", text)
 
     if not digits:
-        # logging.warning(f"Nieznana wartość pokoi {text}. Przypisano wartość None")
+        logger.warning(f"Nieznana wartość pokoi {text}. Przypisano wartość None")
         return None
     return int(digits)
 
@@ -38,7 +41,7 @@ def clean_area(text: str | None) -> float | None:
     digits = re.sub(r"[^\d.]+", "", text.replace(",", "."))
 
     if not digits:
-        # logging.warning(f"Nieznana wartość powierzchni {text}. Przypisano wartość None")
+        logger.warning(f"Nieznana wartość powierzchni {text}. Przypisano wartość None")
         return None
     return float(digits)
 
@@ -50,10 +53,10 @@ def clean_price(text: str | None) -> int | None:
     digits = re.sub(r"[^\d.]+", "", text.replace(",", "."))
 
     if not digits:
-        # logging.warning(f"Nieznana wartość ceny {text}. Przypisano wartość None")
+        logger.warning(f"Nieznana wartość ceny {text}. Przypisano wartość None")
         return None
     price = float(digits)
-    return int(round(price))
+    return round(price)
 
 
 def clean_street(text: str | None) -> str | None:
@@ -67,16 +70,15 @@ def clean_street(text: str | None) -> str | None:
 
 def clean_offers(df: pd.DataFrame) -> pd.DataFrame:
     """Przyjmuje surowy dataframe z mieszkaniami, czyści go przy pomocy funkcji pomocninczych (clean_floor, clean_rooms, clean_area, clean_price, clean_street), usuwa wiersze, gdzie powierzchnia albo pokoje zawierają "-" i zwraca nowy dataframe. Usuwa kolumny id i data_dodania. Daje filtr miasta."""
-    df = df[~df['powierzchnia'].str.contains('-', na=False)]
-    df = df[~df['pokoje'].str.contains('-', na=False)]
+    df = df[~df["powierzchnia"].str.contains("-", na=False)]
+    df = df[~df["pokoje"].str.contains("-", na=False)]
     df = df[df["miasto"] == "Katowice"]
     df = df.copy().reset_index(drop=True)
-    df['piętro'] = df['piętro'].map(clean_floor)
-    df['pokoje'] = df['pokoje'].map(clean_rooms)
-    df['powierzchnia'] = df['powierzchnia'].map(clean_area)
-    df['cena'] = df['cena'].map(clean_price)
-    df['ulica'] = df['ulica'].map(clean_street)
+    df["piętro"] = df["piętro"].map(clean_floor)
+    df["pokoje"] = df["pokoje"].map(clean_rooms)
+    df["powierzchnia"] = df["powierzchnia"].map(clean_area)
+    df["cena"] = df["cena"].map(clean_price)
+    df["ulica"] = df["ulica"].map(clean_street)
     df = df.drop(columns=["id", "data_dodania"])
-    
 
     return df

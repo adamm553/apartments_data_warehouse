@@ -1,5 +1,4 @@
 import pytest
-
 from apartments.sql_loader import load_sql
 
 
@@ -17,7 +16,7 @@ def test_load_sql_raises_for_missing_file():
 
 
 def test_load_sql_raises_for_empty_file(tmp_path):
-    # Arrange 
+    # Arrange
     (tmp_path / "empty.sql").write_text("")
 
     # Act + Assert

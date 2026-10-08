@@ -1,7 +1,9 @@
 import logging
+import time
+
 import requests
 from bs4 import BeautifulSoup
-import time
+
 from .parsing import get_apartment_ids
 
 HEADERS = {
@@ -11,9 +13,11 @@ HEADERS = {
 MAX_PAGES = 150
 BASE_URL = "https://www.otodom.pl/pl/wyniki/sprzedaz/mieszkanie/"
 
+logger = logging.getLogger(__name__)
+
 
 def fetch_offers(max_pages: int = MAX_PAGES) -> tuple[list[str], int]:
-    logging.info("Start")
+    logger.info("Start")
     lista_mieszkan = []
     page = 1
     seen_ids = set()
@@ -23,19 +27,20 @@ def fetch_offers(max_pages: int = MAX_PAGES) -> tuple[list[str], int]:
         result = requests.get(url, headers=HEADERS, timeout=10)
         result.raise_for_status()
         doc = BeautifulSoup(result.content, "html.parser")
-        oferty = doc.find_all('article')
+        oferty = doc.find_all("article")
         id_strony = get_apartment_ids(oferty)
 
         nowe_id = id_strony - seen_ids
         if not nowe_id:
             break
-        logging.info(f"Strona {page}: {len(nowe_id)} nowych ofert.")
+        logger.info(f"Strona {page}: {len(nowe_id)} nowych ofert.")
         lista_mieszkan.extend(oferty)
         seen_ids.update(id_strony)
         page += 1
     else:
-        logging.warning(f"Osiągnięto limit max_pages={max_pages}, nie wszystkie strony mogły zostać pobrane.")
- 
-    logging.info(f"Znaleziono {len(lista_mieszkan)} ofert.")
+        logger.warning(
+            f"Osiągnięto limit max_pages={max_pages}, nie wszystkie strony mogły zostać pobrane."
+        )
+
+    logger.info(f"Znaleziono {len(lista_mieszkan)} ofert.")
     return [str(x) for x in lista_mieszkan], len(seen_ids)
-    

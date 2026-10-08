@@ -3,3 +3,4 @@ pytest
 requests
 beautifulsoup4
 pandas
+ruff==0.16.10
