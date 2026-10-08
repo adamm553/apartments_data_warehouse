@@ -278,6 +278,16 @@ Strategia `check`, a nie `timestamp`: Otodom nie podaje daty modyfikacji oferty,
 > Różnica względem ręcznego SCD2: `dbt_valid_from` to czas uruchomienia `dbt snapshot`, a nie data logiczna runu Airflow (`ds`). Przy codziennych runach daty są zgodne, ale przy backfillu historia zostałaby przesunięta. Do rozwiązania przy integracji dbt z Airflow.
 
 
+### Testy danych (dbt)
+
+Uruchomienie: `dbt test` (w katalogu `dbt/`). Testy sprawdzają dane w bazie, a nie kod:
+
+| Test | Rodzaj | Co sprawdza |
+|---|---|---|
+| `not_null` na `bk` w `apartments_silver_dbt` | generic (YAML w `snapshots/apartments_snapshot.yml`) | każda wersja oferty ma klucz |
+| `unique` na `bk` z `where: dbt_valid_to = '9999-12-31'` | generic z filtrem | każda oferta ma najwyżej jedną aktualną wersję (odpowiednik `UNIQUE(bk, valid_to)` w ręcznym SCD2) |
+| `tests/assert_bk_unique_current_versions.sql` | singular (własne zapytanie, zwraca błędne wiersze) | to samo co powyżej; przykład testu singular |
+
 ## Testy
 
 Testy jednostkowe modułów z `dags/apartments/` (bez Airflow i bez sieci) leżą w `tests/`.

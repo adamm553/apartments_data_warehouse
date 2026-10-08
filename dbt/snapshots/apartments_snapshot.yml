@@ -7,3 +7,10 @@ snapshots:
       check_cols: [cena, tytul, pokoje, powierzchnia, ulica, dzielnica, miasto, piętro]
       hard_deletes: invalidate
       dbt_valid_to_current: "'9999-12-31'::timestamp"
+    columns: 
+      - name: bk
+        data_tests:
+          - not_null
+          - unique:
+              config:
+                where: "dbt_valid_to = '9999-12-31'"
