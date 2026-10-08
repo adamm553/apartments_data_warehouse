@@ -1,6 +1,13 @@
-import pytest
 import pandas as pd
-from apartments.cleansing import clean_floor, clean_rooms, clean_area, clean_price, clean_street, clean_offers
+import pytest
+from apartments.cleansing import (
+    clean_area,
+    clean_floor,
+    clean_offers,
+    clean_price,
+    clean_rooms,
+    clean_street,
+)
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,8 @@
-from bs4 import BeautifulSoup
 import logging
 
+from bs4 import BeautifulSoup
+
+logger = logging.getLogger(__name__)
 
 def get_apartment_id(article) -> str | None:
     link_tag = article.find('a')
@@ -57,7 +59,7 @@ def parse_offer(html: str, ds: str) -> dict | None:
         roz_adres = [part.strip() for part in adres.split(",")]
 
     if len(roz_adres) < 3:
-        logging.warning(f"Pomijam ofertę {bk}: niepełny adres {roz_adres}")
+        logger.warning(f"Pomijam ofertę {bk}: niepełny adres {roz_adres}")
         return None
 
     if len(roz_adres) == 4:
@@ -102,7 +104,7 @@ def parse_offers(htmls: list[str], ds: str) -> list[dict]:
             continue
 
         if offer['ID'] in seen_ids:
-            logging.info(f"Oferta {offer['ID']} jest juz w zbiorze")
+            logger.info(f"Oferta {offer['ID']} jest juz w zbiorze")
             continue
         seen_ids.add(offer['ID'])
         offers.append(offer)

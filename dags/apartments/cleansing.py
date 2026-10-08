@@ -1,7 +1,9 @@
-import re
 import logging
+import re
+
 import pandas as pd
 
+logger = logging.getLogger(__name__)
 
 def clean_floor(text: str | None) -> int | None:
     """Czyści wartość z piętrem. Zwraca numer piętra, parter jako 0 albo brak piętra jako -1"""
@@ -14,7 +16,7 @@ def clean_floor(text: str | None) -> int | None:
     if text == "Brak danych":
         return -1
     if not digits:
-        logging.warning(f"Nieznany format piętra {text}. Przypisano wartość -1")
+        logger.warning(f"Nieznany format piętra {text}. Przypisano wartość -1")
         return -1
     return int(digits)
 
@@ -26,7 +28,7 @@ def clean_rooms(text: str | None) -> int | None:
     digits = re.sub(r"\D", "", text)
 
     if not digits:
-        # logging.warning(f"Nieznana wartość pokoi {text}. Przypisano wartość None")
+        logger.warning(f"Nieznana wartość pokoi {text}. Przypisano wartość None")
         return None
     return int(digits)
 
@@ -38,7 +40,7 @@ def clean_area(text: str | None) -> float | None:
     digits = re.sub(r"[^\d.]+", "", text.replace(",", "."))
 
     if not digits:
-        # logging.warning(f"Nieznana wartość powierzchni {text}. Przypisano wartość None")
+        logger.warning(f"Nieznana wartość powierzchni {text}. Przypisano wartość None")
         return None
     return float(digits)
 
@@ -50,10 +52,10 @@ def clean_price(text: str | None) -> int | None:
     digits = re.sub(r"[^\d.]+", "", text.replace(",", "."))
 
     if not digits:
-        # logging.warning(f"Nieznana wartość ceny {text}. Przypisano wartość None")
+        logger.warning(f"Nieznana wartość ceny {text}. Przypisano wartość None")
         return None
     price = float(digits)
-    return int(round(price))
+    return round(price)
 
 
 def clean_street(text: str | None) -> str | None:

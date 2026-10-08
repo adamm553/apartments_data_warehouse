@@ -1,8 +1,11 @@
 import pytest
+from apartments.parsing import (
+    get_apartment_id,
+    get_apartment_ids,
+    parse_offer,
+    parse_offers,
+)
 from bs4 import BeautifulSoup, Tag
-
-from apartments.parsing import get_apartment_id, get_apartment_ids, parse_offer, parse_offers
-
 
 # Przykładowa oferta z wszystkimi polami, które wyciąga parse_offer.
 # Cena za m² ("zł/m²") jest celowo dodana: parse_offer nie może jej pomylić z powierzchnią.

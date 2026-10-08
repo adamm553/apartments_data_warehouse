@@ -1,7 +1,9 @@
 from datetime import datetime
-from airflow.models import Variable
-import requests
 from zoneinfo import ZoneInfo
+
+import requests
+from airflow.models import Variable
+
 
 def current_time_pl():
     return datetime.now(ZoneInfo("Europe/Warsaw")).strftime('%H:%M:%S')

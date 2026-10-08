@@ -1,5 +1,4 @@
 import pytest
-
 from apartments.sql_loader import load_sql
 
 

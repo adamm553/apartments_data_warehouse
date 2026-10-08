@@ -1,19 +1,18 @@
-from airflow.decorators import dag, task 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
-import pandas as pd 
+import pandas as pd
+from airflow.decorators import dag, task
 from airflow.providers.postgres.hooks.postgres import PostgresHook
-from apartments.notifications import send_telegram, notify_success, notify_failure
-from apartments.scraping import fetch_offers
-from apartments.parsing import parse_offers
 from apartments.cleansing import clean_offers
+from apartments.notifications import notify_failure, notify_success, send_telegram
+from apartments.parsing import parse_offers
+from apartments.scraping import fetch_offers
 from apartments.sql_loader import load_sql
-
 
 
 @dag(
     schedule_interval="@daily",
-    start_date=datetime(2025, 1, 1),
+    start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),
     catchup=False,
     default_args={"retries":1, "retry_delay": timedelta(minutes=5)},
     tags=['etl', 'python'],
