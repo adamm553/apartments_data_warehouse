@@ -214,6 +214,52 @@ Filtry wierszy (stosowane do surowego tekstu, **przed** czyszczeniem wartości):
 
 Tabele i widoki tworzą się automatycznie przy pierwszym uruchomieniu.
 
+## dbt (w trakcie wdrażania)
+
+Transformacje od stagingu w górę są stopniowo przenoszone do projektu dbt w katalogu `dbt/` (dbt Core z adapterem `dbt-postgres`, baza Neon). Do czasu pełnego przełączenia modele dbt mają sufiks `_dbt`, żeby nie nadpisywać widoków używanych przez DAG.
+
+### Instalacja (lokalnie)
+
+```bash
+python3.12 -m venv .venv            # Python 3.12, jak w obrazie Airflow
+source .venv/bin/activate
+pip install -r requirements-dev.txt -r requirements-dbt.txt
+```
+
+dbt ma osobny plik zależności (`requirements-dbt.txt`), bo jego zależności kolidują z zależnościami Airflow (job `dag-import` w CI instaluje Airflow z plikiem constraints).
+
+### Połączenie z bazą
+
+Profil leży poza repo, w `~/.dbt/profiles.yml`, i nie zawiera haseł, tylko odwołania do zmiennych środowiskowych:
+
+```yaml
+apartments:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('NEON_HOST') }}"
+      user: "{{ env_var('NEON_USER') }}"
+      password: "{{ env_var('NEON_PASSWORD') }}"
+      dbname: "{{ env_var('NEON_DB') }}"
+      port: 5432
+      schema: public
+      sslmode: require
+      threads: 4
+```
+
+Wartości zmiennych trzymaj w `dbt/.env` (plik jest ignorowany przez gita) w postaci linii `export NEON_HOST=...` i ładuj komendą `source dbt/.env`. Sprawdzenie połączenia: `cd dbt && dbt debug`.
+
+### Struktura
+
+| Element | Opis |
+|---|---|
+| `models/sources.yml` | źródła ładowane przez Airflow (dbt ich nie tworzy): `stg_apartments`, `apartments_silver` (grupa `otodom`) |
+| `models/gold/` | modele warstwy gold, materializowane jako widoki (`+materialized: view` w `dbt_project.yml`) |
+| `gold_new_offers_by_district_dbt` | odpowiednik widoku `gold_new_offers_by_district`: liczba ofert, które pojawiły się po raz pierwszy, per dzielnica i dzień |
+
+Uruchomienie modelu: `dbt run --select gold_new_offers_by_district_dbt`.
+
 ## Testy
 
 Testy jednostkowe modułów z `dags/apartments/` (bez Airflow i bez sieci) leżą w `tests/`.
