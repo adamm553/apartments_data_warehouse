@@ -1,5 +1,7 @@
 # Apartments Data Warehouse
 
+[![Tests](https://github.com/adamm553/apartments_data_warehouse/actions/workflows/tests.yml/badge.svg)](https://github.com/adamm553/apartments_data_warehouse/actions/workflows/tests.yml)
+
 Pipeline ETL, który codziennie pobiera ogłoszenia sprzedaży mieszkań w Katowicach z serwisu Otodom, czyści je i przechowuje z pełną historią zmian. Projekt zbudowany w Apache Airflow w architekturze medalionowej (bronze → silver → gold).
 
 ## Architektura
@@ -221,6 +223,8 @@ pip install -r requirements-dev.txt
 python3 -m pytest          # wszystkie testy
 python3 -m pytest -v       # z nazwą każdego testu
 ```
+
+Testy uruchamiają się automatycznie w **GitHub Actions** (`.github/workflows/tests.yml`) przy każdym pushu i pull requeście, na Pythonie 3.12 (ta sama wersja co w obrazie Airflow). Zależności instalowane są wyłącznie z `requirements-dev.txt`, więc każda biblioteka importowana przez moduły w `dags/apartments/` musi być tam wpisana.
 
 `pytest.ini` dodaje `dags/` do `sys.path` (tak samo robi Airflow), dlatego w testach importujemy `from apartments.parsing import ...`.
 
