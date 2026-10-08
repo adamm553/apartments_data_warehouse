@@ -5,3 +5,5 @@ logs/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+.venv/
+requirements-dbt.txt
