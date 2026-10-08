@@ -1,0 +1,8 @@
+version: 2
+
+sources:
+  - name: otodom
+    schema: public
+    tables:
+      - name: stg_apartments
+      - name: apartments_silver
