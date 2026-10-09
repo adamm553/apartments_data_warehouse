@@ -1,5 +1,12 @@
 snapshots:
   - name: apartments_silver_dbt
+    description: >
+      Historia ofert (SCD typu 2) budowana przez dbt ze źródła `stg_apartments`.
+      Nowa wersja powstaje, gdy zmieni się którakolwiek z kolumn w `check_cols`.
+      Wersja aktualna ma dbt_valid_to = 9999-12-31, a oferty, które zniknęły
+      ze stagingu, są zamykane (hard_deletes: invalidate). Odpowiednik ręcznego
+      `apartments_silver`; dbt_valid_from to czas uruchomienia snapshotu,
+      a nie data logiczna runu Airflow.
     relation: source('otodom', 'stg_apartments')
     config: 
       unique_key: bk
@@ -9,6 +16,7 @@ snapshots:
       dbt_valid_to_current: "'9999-12-31'::timestamp"
     columns: 
       - name: bk
+        description: "Identyfikator oferty z Otodom (business key). Ta sama oferta ma tyle wierszy, ile wersji."
         data_tests:
           - not_null
           - unique:

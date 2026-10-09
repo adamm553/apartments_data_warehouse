@@ -2,7 +2,21 @@ version: 2
 
 sources:
   - name: otodom
+    description: >
+      Dane ofert sprzedaży mieszkań w Katowicach pobierane codziennie z Otodom
+      przez DAG Airflow `apartment_scrapper`. Tabele ładuje Python w Airflow,
+      dbt tylko z nich czyta.
     schema: public
     tables:
       - name: stg_apartments
+        description: >
+          Oczyszczony snapshot ofert z bieżącego runu DAG-a (tylko Katowice,
+          typy liczbowe). Ładowany przez task `create_staging_table` i nadpisywany
+          przy każdym uruchomieniu. Jeden wiersz to jedna oferta.
       - name: apartments_silver
+        description: >
+          Historia ofert (SCD typu 2) budowana ręcznym SQL-em przez task
+          `process_silver_layer`. Każda zmiana danych oferty tworzy nową wersję
+          wiersza z przedziałem ważności [valid_from, valid_to); wersja aktualna
+          ma valid_to = 9999-12-31. Docelowo zastępowana przez snapshot
+          `apartments_silver_dbt`.
