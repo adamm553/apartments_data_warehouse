@@ -254,9 +254,9 @@ Wartości zmiennych trzymaj w `dbt/.env` (plik jest ignorowany przez gita) w pos
 
 | Element | Opis |
 |---|---|
-| `models/sources.yml` | źródła ładowane przez Airflow (dbt ich nie tworzy): `stg_apartments`, `apartments_silver` (grupa `otodom`) |
+| `models/sources.yml` | źródła ładowane przez Airflow (dbt ich nie tworzy): `stg_apartments`, `apartments_silver` (grupa `otodom`). `apartments_silver` nie jest już używany przez modele dbt; zostaje do czasu wyłączenia ręcznego SCD2 |
 | `models/gold/` | modele warstwy gold, materializowane jako widoki (`+materialized: view` w `dbt_project.yml`) |
-| `gold_new_offers_by_district_dbt` | odpowiednik widoku `gold_new_offers_by_district`: liczba ofert, które pojawiły się po raz pierwszy, per dzielnica i dzień |
+| `gold_new_offers_by_district_dbt` | odpowiednik widoku `gold_new_offers_by_district`: liczba ofert, które pojawiły się po raz pierwszy, per dzielnica i dzień. Czyta ze snapshotu (`ref('apartments_silver_dbt')`), daty jako `dbt_valid_from::date` |
 | `snapshots/apartments_snapshot.yml` → `apartments_silver_dbt` | odpowiednik ręcznego SCD2 w `apartments_silver` (snapshot dbt) |
 
 Uruchomienie modelu: `dbt run --select gold_new_offers_by_district_dbt`. Uruchomienie snapshotu: `dbt snapshot`.
@@ -277,6 +277,16 @@ Strategia `check`, a nie `timestamp`: Otodom nie podaje daty modyfikacji oferty,
 
 > Różnica względem ręcznego SCD2: `dbt_valid_from` to czas uruchomienia `dbt snapshot`, a nie data logiczna runu Airflow (`ds`). Przy codziennych runach daty są zgodne, ale przy backfillu historia zostałaby przesunięta. Do rozwiązania przy integracji dbt z Airflow.
 
+
+### Migracja historii do snapshotu
+
+Snapshot uruchomiony pierwszy raz 2026-10-08 nie miał historii sprzed tej daty (zimny start): wszystkie oferty wyglądałyby na „nowe” w dniu pierwszego uruchomienia. Historię przeniesiono jednorazowo ze starego `apartments_silver` skryptem `dbt/migrations/001_silver_history_to_dbt_snapshot.sql`:
+
+- mapowanie: `valid_from` → `dbt_valid_from` i `dbt_updated_at`, `valid_to` → `dbt_valid_to` (rzutowanie `date` → `timestamp`), `dbt_scd_id = md5(bk || '|' || dbt_updated_at)`, czyli tym samym wzorem co dbt,
+- pominięto 5 wersji o zerowej długości (`valid_from = valid_to`), powstałych przy ponownych uruchomieniach DAG-a tego samego dnia. Przedział `[d, d)` nie obejmuje żadnego dnia, a takie wiersze dawałyby zduplikowane `dbt_scd_id`,
+- skrypt działa w transakcji z checkami (liczba wierszy, liczba wersji aktualnych, unikalność `dbt_scd_id`); `COMMIT` wykonuje się ręcznie po sprawdzeniu wyników. Przed migracją wykonano kopię `apartments_silver_dbt_backup`,
+- weryfikacja po migracji: `dbt test` i kolejny `dbt snapshot` przeszły bez błędów.
+- porównanie modelu `gold_new_offers_by_district_dbt` (na snapshocie) ze starym widokiem `gold_new_offers_by_district` (`EXCEPT` w obie strony) wykazało 5 różnic, każda o 1 ofertę, w dniach 2, 5 i 7 października. To błąd **starego** widoku: oferty z wersją o zerowej długości mają w `apartments_silver` dwa wiersze z tym samym `valid_from`, więc `JOIN` po `valid_from = najst_data` liczył je dwukrotnie (`count(*)`). Model dbt liczy je raz i jest poprawny. Raporty sprzed przełączenia na dbt mogą być w tych dniach zawyżone.
 
 ### Testy danych (dbt)
 
