@@ -218,6 +218,25 @@ Tabele i widoki tworzą się automatycznie przy pierwszym uruchomieniu.
 
 Transformacje od stagingu w górę są stopniowo przenoszone do projektu dbt w katalogu `dbt/` (dbt Core z adapterem `dbt-postgres`, baza Neon). Do czasu pełnego przełączenia modele dbt mają sufiks `_dbt`, żeby nie nadpisywać widoków używanych przez DAG.
 
+### Obraz Dockera (dbt w kontenerach Airflow)
+
+Kontenery Airflow działają na własnym obrazie `apartments-airflow:dev` (`Dockerfile` w katalogu głównym), budowanym przez `docker compose up -d --build`:
+
+- bazą jest `apache/airflow:2.10.1`,
+- dbt jest zainstalowany w **osobnym** venv `/opt/dbt_venv` (z `requirements-dbt.txt`), bo jego zależności kolidują z Airflow; wywołanie: `/opt/dbt_venv/bin/dbt ...`,
+- dodatkowo instalowany jest `git` (wymagany przez `dbt debug` / `dbt deps`).
+
+W `docker-compose.yaml`:
+
+| Ustawienie | Po co |
+|---|---|
+| `image: apartments-airflow:dev` + `build: .` | compose buduje obraz z `Dockerfile` i nadaje mu tę nazwę (nie nadpisuje oficjalnego `apache/airflow`) |
+| volume `./dbt:/opt/airflow/dbt` | projekt dbt widoczny w kontenerach bez przebudowy obrazu |
+| `DBT_PROFILES_DIR=/opt/airflow/dbt` | dbt czyta `dbt/profiles.yml` z repo (bez haseł, tylko `env_var`) |
+| `NEON_HOST`, `NEON_USER`, `NEON_PASSWORD`, `NEON_DB` | dane połączenia z głównego `.env` (ignorowany przez gita, format `KLUCZ=wartość`); ustawione tylko w `airflow-worker`, bo przy `CeleryExecutor` taski wykonuje worker. Przy zmianie na `LocalExecutor` trzeba je przenieść do schedulera |
+
+Sprawdzenie: `docker compose exec airflow-worker bash -c "cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt debug"`.
+
 ### Instalacja (lokalnie)
 
 ```bash
