@@ -9,6 +9,8 @@ from apartments.parsing import parse_offers
 from apartments.scraping import fetch_offers
 from apartments.sql_loader import load_sql
 
+DBT_CMD = "cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt"
+
 
 @dag(
     schedule_interval="@daily",
@@ -128,16 +130,30 @@ def apartment_scrapper():
             wiadomosc = "\n".join(polecane_oferty)
             send_telegram(wiadomosc)
 
+    @task.bash
+    def dbt_snapshot() -> str:
+        return DBT_CMD + " snapshot"
+
+    @task.bash
+    def dbt_run() -> str:
+        return DBT_CMD + " run"
+
+    @task.bash
+    def dbt_test() -> str:
+        return DBT_CMD + " test"
+
     raw = extract_data()
     transformed_data = transform_data(raw)
     load_task = load_data(transformed_data)
+    staging = create_staging_table()
 
-    (
-        load_task
-        >> create_staging_table()
-        >> process_silver_layer()
-        >> [process_gold_layer(), send_recommendations()]
-    )
+    load_task >> staging
+
+    # stara ścieżka
+    staging >> process_silver_layer() >> [process_gold_layer(), send_recommendations()]
+
+    # nowa ścieżka
+    staging >> dbt_snapshot() >> dbt_run() >> dbt_test()
 
 
 dag_instance = apartment_scrapper()
