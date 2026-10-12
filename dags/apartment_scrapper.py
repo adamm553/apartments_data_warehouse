@@ -132,7 +132,7 @@ def apartment_scrapper():
 
     @task.bash
     def dbt_snapshot() -> str:
-        return DBT_CMD + " snapshot"
+        return DBT_CMD + " snapshot --vars 'run_date: {{ ds }}'"
 
     @task.bash
     def dbt_run() -> str:
