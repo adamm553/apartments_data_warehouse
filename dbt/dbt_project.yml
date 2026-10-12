@@ -34,3 +34,11 @@ models:
     gold:
       +materialized: view
       
+
+vars:
+  recommended_min_price: 350000
+  recommended_max_price: 450000
+  recommended_districts: ['Dąb', 'Osiedle Witosa', 'Giszowiec', 'Osiedle Tysiąclecia', 'Ligota-Panewniki', 'Koszutka', 'Osiedle Paderewskiego-Muchowiec', 'Wełnowiec-Józefowiec', 'Piotrowice-Ochojec', 'Załęska Hałda-Brynów']
+  recommended_min_area: 40
+  recommended_max_area: 55
+  recommended_rooms: 3

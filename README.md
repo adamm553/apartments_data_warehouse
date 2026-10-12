@@ -257,9 +257,21 @@ Wartości zmiennych trzymaj w `dbt/.env` (plik jest ignorowany przez gita) w pos
 | `models/sources.yml` | źródła ładowane przez Airflow (dbt ich nie tworzy): `stg_apartments`, `apartments_silver` (grupa `otodom`). `apartments_silver` nie jest już używany przez modele dbt; zostaje do czasu wyłączenia ręcznego SCD2 |
 | `models/gold/` | modele warstwy gold, materializowane jako widoki (`+materialized: view` w `dbt_project.yml`) |
 | `gold_new_offers_by_district_dbt` | odpowiednik widoku `gold_new_offers_by_district`: liczba ofert, które pojawiły się po raz pierwszy, per dzielnica i dzień. Czyta ze snapshotu (`ref('apartments_silver_dbt')`), daty jako `dbt_valid_from::date` |
+| `gold_recommended_offers_dbt` | odpowiednik widoku `gold_recommended_offers`: nowe oferty spełniające kryteria wyszukiwania, niezmienione od pierwszego pojawienia się (źródło powiadomień na Telegram). Czyta ze snapshotu |
 | `snapshots/apartments_snapshot.yml` → `apartments_silver_dbt` | odpowiednik ręcznego SCD2 w `apartments_silver` (snapshot dbt) |
 
 Uruchomienie modelu: `dbt run --select gold_new_offers_by_district_dbt`. Uruchomienie snapshotu: `dbt snapshot`.
+
+Kryteria rekomendacji są zmiennymi dbt w `dbt_project.yml` (`vars`), a nie wartościami wpisanymi w SQL:
+
+| Zmienna | Znaczenie |
+|---|---|
+| `recommended_min_price`, `recommended_max_price` | zakres ceny w zł |
+| `recommended_rooms` | liczba pokoi |
+| `recommended_min_area`, `recommended_max_area` | zakres powierzchni w m² |
+| `recommended_districts` | lista dzielnic |
+
+Jednorazowa zmiana bez edycji pliku: `dbt run --select gold_recommended_offers_dbt --vars '{recommended_rooms: 2}'`.
 
 ### Snapshot `apartments_silver_dbt` (SCD2)
 
