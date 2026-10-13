@@ -73,6 +73,9 @@ def apartment_scrapper():
         today, avg_7d = hook.get_first(
             sanity_check, parameters={"data": data_uruchomienia}
         )
+        kwargs["ti"].xcom_push(key="today", value=today)
+        kwargs["ti"].xcom_push(key="avg_7d", value=avg_7d)
+
         check_offer_volume(today, avg_7d)
 
     @task

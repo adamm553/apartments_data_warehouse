@@ -21,8 +21,15 @@ def send_telegram(text):
 
 def notify_success(context):
     data_uruchomienia = context["ds"]
-    liczba_ofert = context["ti"].xcom_pull(task_ids="extract_data", key="offer_count")
-    success = f"Dane mieszkań z dnia {data_uruchomienia} zostały załadowane o godzinie {current_time_pl()}. Liczba ofert: {liczba_ofert}"
+    today = context["ti"].xcom_pull(task_ids="sanity_check_bronze", key="today")
+    avg_7d = context["ti"].xcom_pull(task_ids="sanity_check_bronze", key="avg_7d")
+    avg_text = f"{avg_7d:.0f}" if avg_7d is not None else "brak historii"
+
+    success = (
+        f"✅ Dane z dnia {data_uruchomienia} załadowane i zweryfikowane {current_time_pl()}.\n"
+        f"Oferty: {today} (średnia z 7 dni: {avg_text}).\n"
+        "Sanity check i testy jakości: OK."
+    )
     send_telegram(success)
 
 
@@ -30,5 +37,5 @@ def notify_task_failure(context):
     data_uruchomienia = context["ds"]
     task_id = context["task_instance"].task_id
     exception = context.get("exception")
-    failed = f"Dnia {data_uruchomienia} o godzinie {current_time_pl()} task {task_id} zakończył się błędem {exception}."
+    failed = f"❌ Dnia {data_uruchomienia} o godzinie {current_time_pl()} task {task_id} zakończył się błędem {exception}."
     send_telegram(failed)

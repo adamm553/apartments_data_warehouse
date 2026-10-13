@@ -41,7 +41,7 @@ Między `load_data` a stagingiem działa `sanity_check_bronze`, który zatrzymuj
 
 Na Telegram trafiają dwa rodzaje wiadomości:
 - **polecane oferty**: do 5 nowych ofert z danego dnia, spełniających kryteria (dzielnica + link),
-- **status DAG-a**: sukces z liczbą pobranych ofert (callback DAG-a) albo porażka konkretnego taska z jego nazwą i treścią wyjątku (callback taska w `default_args`, wysyłany po ostatniej nieudanej próbie).
+- **status DAG-a**: sukces z liczbą ofert i średnią z 7 dni (callback DAG-a) albo porażka konkretnego taska z jego nazwą i treścią wyjątku (callback taska w `default_args`, wysyłany po ostatniej nieudanej próbie).
 
 ## Stack
 
@@ -194,7 +194,7 @@ Zapytania SQL leżą w osobnych plikach `.sql` (podświetlanie składni, można 
 |---|---|
 | `current_time_pl()` | Zwraca bieżącą godzinę w strefie `Europe/Warsaw` jako `HH:MM:SS` (kontenery Airflow działają w UTC). |
 | `send_telegram(text)` | Wysyła wiadomość przez Telegram Bot API. Token i chat ID pobiera z Airflow Variables. Rzuca wyjątek przy błędzie HTTP. |
-| `notify_success(context)` | Callback sukcesu DAG-a. Wysyła wiadomość z datą logiczną runu (`ds`), godziną wysłania i liczbą pobranych ofert (z XCom `offer_count`). |
+| `notify_success(context)` | Callback sukcesu DAG-a (wywoływany tylko, gdy wszystkie taski przeszły, więc oznacza też zaliczony sanity check i testy dbt). Wysyła datę `ds`, godzinę oraz liczbę ofert w bronze z dnia runu i średnią z 7 dni (XCom `today` / `avg_7d` z `sanity_check_bronze`); przy braku historii zamiast średniej pisze „brak historii”. |
 | `notify_task_failure(context)` | Callback porażki **taska** (`default_args`, działa dla każdego taska). Wysyła datę `ds`, godzinę, `task_id` i treść wyjątku z kontekstu (`context.get("exception")`), więc szczegóły pochodzą z komunikatu wyjątku danego taska. |
 
 ## Czyszczenie danych (staging)
