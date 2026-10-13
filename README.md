@@ -29,6 +29,14 @@ apartments_silver         historia ofert (SCD typu 2)               [process_sil
 
 Po silver łańcuch się rozgałęzia: `process_gold_layer` i `send_recommendations` działają równolegle.
 
+**Tryb równoległy (migracja na dbt, od 13.10.2026):** po `create_staging_table` działają dwie ścieżki. Stara (ręczny SQL: `process_silver_layer` → gold + rekomendacje) nadal zasila powiadomienia; nowa (dbt: `dbt_snapshot` → `dbt_run` → `dbt_test`) buduje te same dane w obiektach `*_dbt`. `dbt_test` czeka na obie ścieżki i porównuje wyniki (test rekoncyliacji). Po kilku dniach zgodności stara ścieżka zostanie usunięta.
+
+```
+                        ┌→ process_silver_layer → [process_gold_layer, send_recommendations]
+create_staging_table ───┤          └──────────────────────────────┐
+                        └→ dbt_snapshot → dbt_run → dbt_test ←────┘
+```
+
 Na Telegram trafiają dwa rodzaje wiadomości:
 - **polecane oferty**: do 5 nowych ofert z danego dnia, spełniających kryteria (dzielnica + link),
 - **status DAG-a**: sukces z liczbą pobranych ofert albo porażka z powodem.
@@ -99,6 +107,9 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 | `process_silver_layer` | Aktualizuje historię SCD2 w jednej transakcji: najpierw zamyka zmienione i zniknięte oferty (`UPDATE`), potem wstawia nowe i zmienione (`INSERT`). Kolejność jest istotna. |
 | `process_gold_layer` | Tworzy (jeśli nie istnieje) i odświeża widok zmaterializowany gold. |
 | `send_recommendations` | Tworzy/aktualizuje widok `gold_recommended_offers`, pobiera z niego oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram jako jedną wiadomość: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
+| `dbt_snapshot` | (ścieżka dbt) `dbt snapshot --vars 'run_date: {{ ds }}'`: aktualizuje historię `apartments_silver_dbt`, z datą logiczną runu jako `dbt_valid_from`. |
+| `dbt_run` | (ścieżka dbt) `dbt run`: buduje modele gold `*_dbt`. |
+| `dbt_test` | (ścieżka dbt) `dbt test`: testy danych, w tym test rekoncyliacji ze starą ścieżką. Czeka też na `process_silver_layer`. |
 
 ## Struktura kodu
 
@@ -317,6 +328,7 @@ Snapshot uruchomiony pierwszy raz 2026-10-08 nie miał historii sprzed tej daty 
 - pominięto 5 wersji o zerowej długości (`valid_from = valid_to`), powstałych przy ponownych uruchomieniach DAG-a tego samego dnia. Przedział `[d, d)` nie obejmuje żadnego dnia, a takie wiersze dawałyby zduplikowane `dbt_scd_id`,
 - skrypt działa w transakcji z checkami (liczba wierszy, liczba wersji aktualnych, unikalność `dbt_scd_id`); `COMMIT` wykonuje się ręcznie po sprawdzeniu wyników. Przed migracją wykonano kopię `apartments_silver_dbt_backup`,
 - weryfikacja po migracji: `dbt test` i kolejny `dbt snapshot` przeszły bez błędów.
+- skrypt jest powtarzalny (`TRUNCATE` + `INSERT`): 13.10.2026 uruchomiono go ponownie (przy wstrzymanym DAG-u, z kopią `apartments_silver_dbt_backup_20261013`), żeby usunąć wersje zapisane podczas testów z czasem uruchomienia zamiast `ds` i zacząć tryb równoległy od identycznego stanu.
 - porównanie modelu `gold_new_offers_by_district_dbt` (na snapshocie) ze starym widokiem `gold_new_offers_by_district` (`EXCEPT` w obie strony) wykazało 5 różnic, każda o 1 ofertę, w dniach 2, 5 i 7 października. To błąd **starego** widoku: oferty z wersją o zerowej długości mają w `apartments_silver` dwa wiersze z tym samym `valid_from`, więc `JOIN` po `valid_from = najst_data` liczył je dwukrotnie (`count(*)`). Model dbt liczy je raz i jest poprawny. Raporty sprzed przełączenia na dbt mogą być w tych dniach zawyżone.
 
 ### Testy danych (dbt)
@@ -328,6 +340,7 @@ Uruchomienie: `dbt test` (w katalogu `dbt/`). Testy sprawdzają dane w bazie, a 
 | `not_null` na `bk` w `apartments_silver_dbt` | generic (YAML w `snapshots/apartments_snapshot.yml`) | każda wersja oferty ma klucz |
 | `unique` na `bk` z `where: dbt_valid_to = '9999-12-31'` | generic z filtrem | każda oferta ma najwyżej jedną aktualną wersję (odpowiednik `UNIQUE(bk, valid_to)` w ręcznym SCD2) |
 | `tests/assert_bk_unique_current_versions.sql` | singular (własne zapytanie, zwraca błędne wiersze) | to samo co powyżej; przykład testu singular |
+| `tests/assert_recommended_offers_match_legacy.sql` | singular, **tymczasowy** (tryb równoległy) | rekoncyliacja: `EXCEPT` w obie strony między starym widokiem `gold_recommended_offers` (źródło `otodom`) a modelem `gold_recommended_offers_dbt`; do usunięcia po przełączeniu |
 
 ## Testy
 

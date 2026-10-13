@@ -20,3 +20,6 @@ sources:
           wiersza z przedziałem ważności [valid_from, valid_to); wersja aktualna
           ma valid_to = 9999-12-31. Docelowo zastępowana przez snapshot
           `apartments_silver_dbt`.
+      - name: gold_recommended_offers
+        description: >
+          Tymczasowe źródło na czas trybu równoległego (od 13.10 do 20.10). 

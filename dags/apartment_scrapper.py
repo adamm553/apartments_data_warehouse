@@ -146,14 +146,19 @@ def apartment_scrapper():
     transformed_data = transform_data(raw)
     load_task = load_data(transformed_data)
     staging = create_staging_table()
+    silver = process_silver_layer()
+    tests = dbt_test()
 
     load_task >> staging
 
     # stara ścieżka
-    staging >> process_silver_layer() >> [process_gold_layer(), send_recommendations()]
+    staging >> silver >> [process_gold_layer(), send_recommendations()]
 
     # nowa ścieżka
-    staging >> dbt_snapshot() >> dbt_run() >> dbt_test()
+    staging >> dbt_snapshot() >> dbt_run() >> tests
+
+    # rekoncyliacja: test porównuje oba widoki dopiero po aktualizacji starego silver
+    silver >> tests
 
 
 dag_instance = apartment_scrapper()
