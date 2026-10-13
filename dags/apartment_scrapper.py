@@ -4,8 +4,9 @@ import pandas as pd
 from airflow.decorators import dag, task
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from apartments.cleansing import clean_offers
-from apartments.notifications import notify_failure, notify_success, send_telegram
+from apartments.notifications import notify_success, notify_task_failure, send_telegram
 from apartments.parsing import parse_offers
+from apartments.quality import check_offer_volume
 from apartments.scraping import fetch_offers
 from apartments.sql_loader import load_sql
 
@@ -16,10 +17,13 @@ DBT_CMD = "cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt"
     schedule_interval="@daily",
     start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),
     catchup=False,
-    default_args={"retries": 1, "retry_delay": timedelta(minutes=5)},
+    default_args={
+        "retries": 1,
+        "retry_delay": timedelta(minutes=5),
+        "on_failure_callback": notify_task_failure,
+    },
     tags=["etl", "python"],
     on_success_callback=notify_success,
-    on_failure_callback=notify_failure,
 )
 def apartment_scrapper():
     @task
@@ -59,6 +63,17 @@ def apartment_scrapper():
                 "data_dodania",
             ],
         )
+
+    @task
+    def sanity_check_bronze(**kwargs):
+        data_uruchomienia = kwargs.get("ds")
+        hook = PostgresHook(postgres_conn_id="my_postgres_conn")
+        sanity_check = load_sql("bronze_volume_check.sql")
+
+        today, avg_7d = hook.get_first(
+            sanity_check, parameters={"data": data_uruchomienia}
+        )
+        check_offer_volume(today, avg_7d)
 
     @task
     def create_staging_table(**kwargs):
@@ -145,11 +160,12 @@ def apartment_scrapper():
     raw = extract_data()
     transformed_data = transform_data(raw)
     load_task = load_data(transformed_data)
+    sanity = sanity_check_bronze()
     staging = create_staging_table()
     silver = process_silver_layer()
     tests = dbt_test()
 
-    load_task >> staging
+    load_task >> sanity >> staging
 
     # stara ścieżka
     staging >> silver >> [process_gold_layer(), send_recommendations()]

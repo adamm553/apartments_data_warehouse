@@ -37,9 +37,11 @@ create_staging_table ───┤          └───────────�
                         └→ dbt_snapshot → dbt_run → dbt_test ←────┘
 ```
 
+Między `load_data` a stagingiem działa `sanity_check_bronze`, który zatrzymuje pipeline przy podejrzanie małej liczbie ofert.
+
 Na Telegram trafiają dwa rodzaje wiadomości:
 - **polecane oferty**: do 5 nowych ofert z danego dnia, spełniających kryteria (dzielnica + link),
-- **status DAG-a**: sukces z liczbą pobranych ofert albo porażka z powodem.
+- **status DAG-a**: sukces z liczbą pobranych ofert (callback DAG-a) albo porażka konkretnego taska z jego nazwą i treścią wyjątku (callback taska w `default_args`, wysyłany po ostatniej nieudanej próbie).
 
 ## Stack
 
@@ -103,6 +105,7 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 | `extract_data` | Wywołuje `scraping.fetch_offers()`. Zwraca (XCom `return_value`) listę HTML ofert, a liczbę unikalnych ofert zapisuje do XCom pod kluczem `offer_count`. |
 | `transform_data` | Wywołuje `parsing.parse_offers(htmls, ds)`: parsuje HTML każdej oferty (cena, pokoje, powierzchnia, adres, piętro), pomija oferty bez ID, z niepełnym adresem i duplikaty. Wartości zostają surowym tekstem — konwersja typów dzieje się dopiero w `create_staging_table`. |
 | `load_data` | Zapisuje oferty do `apartments_bronze` (upsert po `bk` + data). |
+| `sanity_check_bronze` | Sanity check liczby ofert: porównuje liczbę ofert w bronze z dnia `ds` ze średnią dzienną z 7 poprzednich dni (`sql/bronze_volume_check.sql` + `quality.check_offer_volume`). Poniżej 50% średniej rzuca `ValueError` i zatrzymuje cały dalszy pipeline (staging, stara ścieżka SQL i dbt), żeby awaria scrapera nie zamknęła ofert w historii SCD2. Brak historii z 7 dni = check pominięty z ostrzeżeniem. |
 | `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, wywołuje `cleansing.clean_offers(df)` (filtry + konwersja typów) i zapisuje wynik do `stg_apartments`. |
 | `process_silver_layer` | Aktualizuje historię SCD2 w jednej transakcji: najpierw zamyka zmienione i zniknięte oferty (`UPDATE`), potem wstawia nowe i zmienione (`INSERT`). Kolejność jest istotna. |
 | `process_gold_layer` | Tworzy (jeśli nie istnieje) i odświeża widok zmaterializowany gold. |
@@ -121,9 +124,10 @@ dags/
     ├── notifications.py      wiadomości na Telegram, callbacki DAG-a
     ├── parsing.py            parsowanie HTML ofert do słowników (surowy tekst)
     ├── cleansing.py          czyszczenie danych do stagingu (tekst → liczby)
+    ├── quality.py            checki jakości danych (sanity check liczby ofert)
     ├── sql_loader.py         wczytywanie zapytań z katalogu sql/
     └── sql/                  zapytania SQL (DDL i transformacje bronze/silver/gold)
-        ├── bronze_create.sql
+        ├── bronze_create.sql, bronze_volume_check.sql
         ├── silver_create.sql, silver_update.sql, silver_insert.sql
         ├── gold_new_offers_by_district.sql
         └── gold_recommended_offers.sql
@@ -178,6 +182,12 @@ Zapytania SQL leżą w osobnych plikach `.sql` (podświetlanie składni, można 
 | `SQL_DIR` | Katalog `apartments/sql/`, wyznaczony względem pliku modułu (`Path(__file__)`), a nie bieżącego katalogu procesu. Dzięki temu działa w workerze Airflow niezależnie od tego, gdzie proces wystartował. |
 | `load_sql(name, directory=SQL_DIR) -> str` | Zwraca treść pliku `directory/name` (UTF-8). Rzuca `FileNotFoundError`, gdy pliku nie ma, i `ValueError` z nazwą pliku, gdy plik jest pusty lub zawiera same białe znaki (zamiast mało czytelnego `can't execute an empty query` z Postgresa). Parametr `directory` służy do testów (`tmp_path`). |
 
+
+### `apartments/quality.py`
+
+| Funkcja | Opis |
+|---|---|
+| `check_offer_volume(today, avg_7d, min_ratio=0.5) -> None` | Rzuca `ValueError`, gdy `today < min_ratio * avg_7d` (wynik dokładnie na progu przechodzi). Komunikat zawiera liczbę ofert, średnią i próg, bo trafia do alertu na Telegram. Przy `avg_7d is None` (brak historii) pomija check z ostrzeżeniem. Średnia przychodzi z SQL-a jako `float` (`::float`), bo `numeric` z Postgresa to w Pythonie `Decimal`, którego nie da się mnożyć przez `float`. |
 ### `apartments/notifications.py`
 
 | Funkcja | Opis |
@@ -185,7 +195,7 @@ Zapytania SQL leżą w osobnych plikach `.sql` (podświetlanie składni, można 
 | `current_time_pl()` | Zwraca bieżącą godzinę w strefie `Europe/Warsaw` jako `HH:MM:SS` (kontenery Airflow działają w UTC). |
 | `send_telegram(text)` | Wysyła wiadomość przez Telegram Bot API. Token i chat ID pobiera z Airflow Variables. Rzuca wyjątek przy błędzie HTTP. |
 | `notify_success(context)` | Callback sukcesu DAG-a. Wysyła wiadomość z datą logiczną runu (`ds`), godziną wysłania i liczbą pobranych ofert (z XCom `offer_count`). |
-| `notify_failure(context)` | Callback porażki DAG-a. Wysyła wiadomość z datą logiczną runu, godziną wysłania i powodem błędu. |
+| `notify_task_failure(context)` | Callback porażki **taska** (`default_args`, działa dla każdego taska). Wysyła datę `ds`, godzinę, `task_id` i treść wyjątku z kontekstu (`context.get("exception")`), więc szczegóły pochodzą z komunikatu wyjątku danego taska. |
 
 ## Czyszczenie danych (staging)
 
@@ -362,7 +372,6 @@ Testy uruchamiają się automatycznie w **GitHub Actions** (`.github/workflows/t
 - Lista ofert w HTML przechodzi przez XCom (kilka MB). Planowane: parsowanie danych z JSON-a `__NEXT_DATA__` zamiast HTML-a.
 - SCD2 zakłada maksymalnie jedną zmianę oferty dziennie (`UNIQUE (bk, valid_to)`). Druga zmiana tej samej oferty tego samego dnia (np. rerun po zmianie reguł czyszczenia) kończy się błędem `UniqueViolation`; transakcja jest wtedy wycofywana. Planowane: nadpisywanie wersji utworzonej tego samego dnia zamiast jej zamykania.
 - `load_data` wstawia `tuple(oferta.values())`, czyli zależy od **kolejności kluczy** w słowniku z `parse_offer` (musi odpowiadać kolejności kolumn w `INSERT`). Testy tego nie wychwycą, bo `==` na słownikach ignoruje kolejność. Planowane: odwoływanie się do kluczy po nazwie.
-- Sanity check liczby ofert przed aktualizacją silver (ochrona przed zamknięciem wszystkich ofert przy nieudanym scrapingu).
 - `clean_street` usuwa tylko prefiks `ul.`; aleje (`al.`), place (`pl.`) i osiedla (`os.`) zachowują prefiks, więc ta sama ulica może pojawić się w dwóch wariantach, jeśli Otodom zapisze ją niespójnie.
 - Tekst `"Brak danych"` jest zapisywany w `parse_offer` i rozpoznawany w `clean_floor` (ten sam literał w dwóch modułach). Planowane: wspólna stała.
 - Oferty inwestycji deweloperskich (zakresy typu „40-65 m²”, „2-4 pokoje”) są odrzucane w stagingu — wymagają innego sposobu scrapowania. Planowane: pobieranie ich z osobnego źródła (rynek pierwotny) jako ćwiczenie integracji danych z wielu źródeł.

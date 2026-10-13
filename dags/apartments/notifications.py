@@ -26,8 +26,9 @@ def notify_success(context):
     send_telegram(success)
 
 
-def notify_failure(context):
-    reason = context.get("reason")
+def notify_task_failure(context):
     data_uruchomienia = context["ds"]
-    failed = f"Dane mieszkań z dnia {data_uruchomienia} nie zostały załadowane o godzinie {current_time_pl()}. Powód: {reason}"
+    task_id = context["task_instance"].task_id
+    exception = context.get("exception")
+    failed = f"Dnia {data_uruchomienia} o godzinie {current_time_pl()} task {task_id} zakończył się błędem {exception}."
     send_telegram(failed)
