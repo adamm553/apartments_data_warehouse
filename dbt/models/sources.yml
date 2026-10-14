@@ -13,6 +13,52 @@ sources:
           Oczyszczony snapshot ofert z bieżącego runu DAG-a (tylko Katowice,
           typy liczbowe). Ładowany przez task `create_staging_table` i nadpisywany
           przy każdym uruchomieniu. Jeden wiersz to jedna oferta.
+        columns:
+          - name: cena
+            description: "Cena w zł. Brak (NULL) = Zapytaj o cenę."
+            data_tests:
+              - dbt_utils.accepted_range:
+                  arguments:
+                    min_value: 100000
+                    max_value: 10000000
+                  config:
+                    severity: error
+                    warn_if: ">0"
+                    error_if: ">20"
+          - name: powierzchnia
+            description: "Powierzchnia w m2. W przypadku braku powierzchni wartość NULL."
+            data_tests:
+              - dbt_utils.accepted_range:
+                  arguments: 
+                    min_value: 10
+                    max_value: 250
+                  config:
+                    severity: error
+                    warn_if: ">0"
+                    error_if: ">20"
+          - name: pokoje
+            description: "Liczba pokoi. W przypadku braku wartość NULL."
+            data_tests:
+              - dbt_utils.accepted_range:
+                  arguments:
+                    min_value: 1
+                    max_value: 10
+                  config:
+                    severity: error
+                    warn_if: ">0"
+                    error_if: ">20"
+          - name: piętro
+            description: >
+              Numer piętra. W przypadku wartości Parter przypisuje wartość 0. 
+              W przypadku braku danych o piętrze przypisywana jest wartość -1.
+              W przypadku wartości 10+ przypisywana jest wartość 10.
+            data_tests:
+              - dbt_utils.accepted_range:
+                  arguments: 
+                    min_value: -1
+                    max_value: 10
+                  config:
+                    severity: error
       - name: apartments_silver
         description: >
           Historia ofert (SCD typu 2) budowana ręcznym SQL-em przez task

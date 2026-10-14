@@ -149,6 +149,10 @@ def apartment_scrapper():
             send_telegram(wiadomosc)
 
     @task.bash
+    def dbt_deps() -> str:
+        return DBT_CMD + " deps"
+
+    @task.bash
     def dbt_snapshot() -> str:
         return DBT_CMD + " snapshot --vars 'run_date: {{ ds }}'"
 
@@ -174,7 +178,7 @@ def apartment_scrapper():
     staging >> silver >> [process_gold_layer(), send_recommendations()]
 
     # nowa ścieżka
-    staging >> dbt_snapshot() >> dbt_run() >> tests
+    staging >> dbt_deps() >> dbt_snapshot() >> dbt_run() >> tests
 
     # rekoncyliacja: test porównuje oba widoki dopiero po aktualizacji starego silver
     silver >> tests

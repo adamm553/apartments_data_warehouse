@@ -110,6 +110,7 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 | `process_silver_layer` | Aktualizuje historię SCD2 w jednej transakcji: najpierw zamyka zmienione i zniknięte oferty (`UPDATE`), potem wstawia nowe i zmienione (`INSERT`). Kolejność jest istotna. |
 | `process_gold_layer` | Tworzy (jeśli nie istnieje) i odświeża widok zmaterializowany gold. |
 | `send_recommendations` | Tworzy/aktualizuje widok `gold_recommended_offers`, pobiera z niego oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram jako jedną wiadomość: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
+| `dbt_deps` | (ścieżka dbt) `dbt deps`: pobiera paczki dbt (`dbt_utils`) według `package-lock.yml`. |
 | `dbt_snapshot` | (ścieżka dbt) `dbt snapshot --vars 'run_date: {{ ds }}'`: aktualizuje historię `apartments_silver_dbt`, z datą logiczną runu jako `dbt_valid_from`. |
 | `dbt_run` | (ścieżka dbt) `dbt run`: buduje modele gold `*_dbt`. |
 | `dbt_test` | (ścieżka dbt) `dbt test`: testy danych, w tym test rekoncyliacji ze starą ścieżką. Czeka też na `process_silver_layer`. |
@@ -341,6 +342,10 @@ Snapshot uruchomiony pierwszy raz 2026-10-08 nie miał historii sprzed tej daty 
 - skrypt jest powtarzalny (`TRUNCATE` + `INSERT`): 13.10.2026 uruchomiono go ponownie (przy wstrzymanym DAG-u, z kopią `apartments_silver_dbt_backup_20261013`), żeby usunąć wersje zapisane podczas testów z czasem uruchomienia zamiast `ds` i zacząć tryb równoległy od identycznego stanu.
 - porównanie modelu `gold_new_offers_by_district_dbt` (na snapshocie) ze starym widokiem `gold_new_offers_by_district` (`EXCEPT` w obie strony) wykazało 5 różnic, każda o 1 ofertę, w dniach 2, 5 i 7 października. To błąd **starego** widoku: oferty z wersją o zerowej długości mają w `apartments_silver` dwa wiersze z tym samym `valid_from`, więc `JOIN` po `valid_from = najst_data` liczył je dwukrotnie (`count(*)`). Model dbt liczy je raz i jest poprawny. Raporty sprzed przełączenia na dbt mogą być w tych dniach zawyżone.
 
+### Paczki dbt
+
+`dbt/packages.yml` deklaruje paczkę `dbt-labs/dbt_utils` (zakres `>=1.3.0, <2.0.0`), a `dbt/package-lock.yml` przypina zainstalowaną wersję (1.4.1). Paczki pobiera `dbt deps` do `dbt_packages/` (ignorowany przez gita). W DAG-u robi to task `dbt_deps` na początku ścieżki dbt, bo katalog `dbt/` jest montowany jako volume i paczki z obrazu byłyby przez niego przykryte. To paczki dbt (makra/testy SQL), a nie Pythona: nie trafiają do `requirements-*.txt`.
+
 ### Testy danych (dbt)
 
 Uruchomienie: `dbt test` (w katalogu `dbt/`). Testy sprawdzają dane w bazie, a nie kod:
@@ -350,6 +355,8 @@ Uruchomienie: `dbt test` (w katalogu `dbt/`). Testy sprawdzają dane w bazie, a 
 | `not_null` na `bk` w `apartments_silver_dbt` | generic (YAML w `snapshots/apartments_snapshot.yml`) | każda wersja oferty ma klucz |
 | `unique` na `bk` z `where: dbt_valid_to = '9999-12-31'` | generic z filtrem | każda oferta ma najwyżej jedną aktualną wersję (odpowiednik `UNIQUE(bk, valid_to)` w ręcznym SCD2) |
 | `tests/assert_bk_unique_current_versions.sql` | singular (własne zapytanie, zwraca błędne wiersze) | to samo co powyżej; przykład testu singular |
+| `dbt_utils.accepted_range` na `stg_apartments` (`cena`, `powierzchnia`, `pokoje`) | generic z paczki `dbt_utils`, na **źródle** | zakresy: cena 100 tys.–10 mln zł, powierzchnia 10–250 m², pokoje 1–10. `warn_if: ">0"` (nietypowe oferty, np. udziały, tylko ostrzegają), `error_if: ">20"` (masowe przekroczenie = prawdopodobny błąd parsowania, blokuje). `NULL` przechodzi test (brak wartości to osobny problem) |
+| `dbt_utils.accepted_range` na `stg_apartments.piętro` | generic, na źródle | -1–10, `severity: error` bez progu: wartość spoza zakresu może wynikać tylko z błędu w `clean_floor` |
 | `tests/assert_recommended_offers_match_legacy.sql` | singular, **tymczasowy** (tryb równoległy) | rekoncyliacja: `EXCEPT` w obie strony między starym widokiem `gold_recommended_offers` (źródło `otodom`) a modelem `gold_recommended_offers_dbt`; do usunięcia po przełączeniu |
 
 ## Testy
@@ -365,6 +372,17 @@ python3 -m pytest -v       # z nazwą każdego testu
 Testy uruchamiają się automatycznie w **GitHub Actions** (`.github/workflows/tests.yml`) przy każdym pushu i pull requeście, na Pythonie 3.12 (ta sama wersja co w obrazie Airflow). Zależności instalowane są wyłącznie z `requirements-dev.txt`, więc każda biblioteka importowana przez moduły w `dags/apartments/` musi być tam wpisana.
 
 `pytest.ini` dodaje `dags/` do `sys.path` (tak samo robi Airflow), dlatego w testach importujemy `from apartments.parsing import ...`.
+
+## Znane cechy danych
+
+Świadomie **nie** są filtrowane w stagingu (silver ma odzwierciedlać rynek; filtr dodaje się w konkretnym modelu gold, jak kryteria w `gold_recommended_offers_dbt`). Wychwytują je testy zakresów jako ostrzeżenia:
+
+- **udziały w mieszkaniach** (np. 1/6 udziału za ok. 38 tys. zł): bardzo niskie ceny,
+- **projekty inwestycyjne / całe budynki** z jedną dużą powierzchnią (np. 500 m²),
+- **oferty bez ceny** („Zapytaj o cenę”): `cena` = `NULL`, kilkadziesiąt dziennie,
+- **piętro 10 oznacza 10 lub wyżej**: Otodom pokazuje wyższe piętra jako „> 10”, więc dokładnego piętra nie da się odczytać.
+
+Raporty liczące średnie (np. cena za m² per dzielnica) powinny te przypadki odfiltrować.
 
 ## Znane ograniczenia i plany
 
