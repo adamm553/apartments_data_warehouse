@@ -25,6 +25,8 @@ sources:
                     severity: error
                     warn_if: ">0"
                     error_if: ">20"
+                    meta:
+                      alert: "Cena poza zakresem 100 tys. - 10 mln zł"
           - name: powierzchnia
             description: "Powierzchnia w m2. W przypadku braku powierzchni wartość NULL."
             data_tests:
@@ -36,6 +38,8 @@ sources:
                     severity: error
                     warn_if: ">0"
                     error_if: ">20"
+                    meta:
+                      alert: "Powierzchnia poza zakresem 10 - 250 m2"
           - name: pokoje
             description: "Liczba pokoi. W przypadku braku wartość NULL."
             data_tests:
@@ -47,6 +51,8 @@ sources:
                     severity: error
                     warn_if: ">0"
                     error_if: ">20"
+                    meta:
+                      alert: "Liczba pokoi poza zakresem 1 - 10"
           - name: piętro
             description: >
               Numer piętra. W przypadku wartości Parter przypisuje wartość 0. 
@@ -59,6 +65,8 @@ sources:
                     max_value: 10
                   config:
                     severity: error
+                    meta:
+                      alert: "Liczba pięter poza zakresem -1 i 10"
       - name: apartments_silver
         description: >
           Historia ofert (SCD typu 2) budowana ręcznym SQL-em przez task

@@ -41,6 +41,7 @@ Między `load_data` a stagingiem działa `sanity_check_bronze`, który zatrzymuj
 
 Na Telegram trafiają dwa rodzaje wiadomości:
 - **polecane oferty**: do 5 nowych ofert z danego dnia, spełniających kryteria (dzielnica + link),
+- **raport jakości danych**: testy dbt z ostrzeżeniami lub błędami, z linkami do przykładowych ofert (task `report_data_quality`, tylko gdy coś nie przeszło),
 - **status DAG-a**: sukces z liczbą ofert i średnią z 7 dni (callback DAG-a) albo porażka konkretnego taska z jego nazwą i treścią wyjątku (callback taska w `default_args`, wysyłany po ostatniej nieudanej próbie).
 
 ## Stack
@@ -114,6 +115,7 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 | `dbt_snapshot` | (ścieżka dbt) `dbt snapshot --vars 'run_date: {{ ds }}'`: aktualizuje historię `apartments_silver_dbt`, z datą logiczną runu jako `dbt_valid_from`. |
 | `dbt_run` | (ścieżka dbt) `dbt run`: buduje modele gold `*_dbt`. |
 | `dbt_test` | (ścieżka dbt) `dbt test`: testy danych, w tym test rekoncyliacji ze starą ścieżką. Czeka też na `process_silver_layer`. |
+| `report_data_quality` | Po `dbt_test` (`trigger_rule="all_done"`, więc także gdy testy padną): czyta `dbt/target/run_results.json` i `manifest.json`, wybiera testy `warn`/`fail`/`error` (`quality.find_failed_tests`), pobiera do 3 błędnych wierszy z tabel `--store-failures` i wysyła na Telegram raport z opisami (`meta.alert` testu) i linkami do ofert (`quality.format_quality_report`). Gdy wszystkie testy przeszły, nic nie wysyła. |
 
 ## Struktura kodu
 
@@ -189,6 +191,8 @@ Zapytania SQL leżą w osobnych plikach `.sql` (podświetlanie składni, można 
 | Funkcja | Opis |
 |---|---|
 | `check_offer_volume(today, avg_7d, min_ratio=0.5) -> None` | Rzuca `ValueError`, gdy `today < min_ratio * avg_7d` (wynik dokładnie na progu przechodzi). Komunikat zawiera liczbę ofert, średnią i próg, bo trafia do alertu na Telegram. Przy `avg_7d is None` (brak historii) pomija check z ostrzeżeniem. Średnia przychodzi z SQL-a jako `float` (`::float`), bo `numeric` z Postgresa to w Pythonie `Decimal`, którego nie da się mnożyć przez `float`. |
+| `find_failed_tests(run_results, manifest) -> list[dict]` | Łączy artefakty dbt po `unique_id` i zwraca testy o statusie `warn`/`fail`/`error` jako słowniki `description` (z `config.meta.alert`, zapasowo nazwa testu), `status`, `failures`, `relation_name`. Pusta lista, gdy wszystko przeszło. |
+| `format_quality_report(ds, problems, examples, max_examples=MAX_EXAMPLES) -> str` | Składa wiadomość: nagłówek z datą i liczbą problemów, dla każdego problemu opis, status i liczba wierszy oraz najwyżej `max_examples` linków do ofert (tylko wiersze z `bk`). Przycina do `MAX_TELEGRAM_LENGTH` (4096, limit Telegrama) i kończy znakiem `…`, jeśli ucięto. |
 ### `apartments/notifications.py`
 
 | Funkcja | Opis |

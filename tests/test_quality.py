@@ -1,5 +1,43 @@
 import pytest
-from apartments.quality import check_offer_volume
+from apartments.quality import (
+    MAX_TELEGRAM_LENGTH,
+    check_offer_volume,
+    find_failed_tests,
+    format_quality_report,
+)
+
+RUN_RESULTS = {
+    "results": [
+        {
+            "unique_id": "test.a.cena_range",
+            "status": "warn",
+            "failures": 3,
+            "relation_name": "audit.cena",
+        },
+        {
+            "unique_id": "test.a.pietro_range",
+            "status": "pass",
+            "failures": 0,
+            "relation_name": None,
+        },
+        {
+            "unique_id": "test.a.not_null_bk",
+            "status": "fail",
+            "failures": 1,
+            "relation_name": "audit.bk",
+        },
+    ]
+}
+MANIFEST = {
+    "nodes": {
+        "test.a.cena_range": {
+            "name": "cena_range",
+            "config": {"meta": {"alert": "Cena poza zakresem"}},
+        },
+        "test.a.pietro_range": {"name": "pietro_range", "config": {"meta": {}}},
+        "test.a.not_null_bk": {"name": "not_null_bk", "config": {"meta": {}}},
+    }
+}
 
 
 @pytest.mark.parametrize(
@@ -31,3 +69,131 @@ def test_check_offer_volume_raises(today, avg_7d):
     """
     with pytest.raises(ValueError, match=str(today)):
         check_offer_volume(today, avg_7d)
+
+
+def test_find_failed_tests_returns_only_problems():
+    """Do wyniku trafiają tylko testy warn/fail/error; test pass jest pomijany."""
+    # Act
+    result = find_failed_tests(RUN_RESULTS, MANIFEST)
+
+    # Assert
+    assert result == [
+        {
+            "description": "Cena poza zakresem",
+            "status": "warn",
+            "failures": 3,
+            "relation_name": "audit.cena",
+        },
+        {
+            "description": "not_null_bk",
+            "status": "fail",
+            "failures": 1,
+            "relation_name": "audit.bk",
+        },
+    ]
+
+
+def test_find_failed_tests_returns_empty_list_when_all_pass():
+    """Gdy wszystkie testy przeszły, wynik to pusta lista."""
+    # Arrange
+    run_results = {
+        "results": [
+            {
+                "unique_id": "test.a.pietro_range",
+                "status": "pass",
+                "failures": 0,
+                "relation_name": None,
+            }
+        ]
+    }
+
+    # Act
+    result = find_failed_tests(run_results, MANIFEST)
+
+    # Assert
+    assert result == []
+
+
+def test_format_quality_report_contains_description_and_links():
+    """Wiadomość zawiera datę, opis testu i linki do ofert zbudowane z bk."""
+    # Arrange
+    problems = [
+        {
+            "description": "Cena poza zakresem",
+            "status": "warn",
+            "failures": 2,
+            "relation_name": "t1",
+        }
+    ]
+    examples = {"t1": [{"bk": "4abc", "cena": 37786}, {"bk": "4abd", "cena": 50000}]}
+
+    # Act
+    result = format_quality_report("2026-10-14", problems, examples)
+
+    # Assert
+    assert "2026-10-14" in result
+    assert "Cena poza zakresem" in result
+    assert "https://www.otodom.pl/pl/oferta/ID4abc" in result
+    assert "https://www.otodom.pl/pl/oferta/ID4abd" in result
+
+
+def test_format_quality_report_over_max_examples():
+    """Wiadomość pokazuje co najwyżej max_examples przykładów"""
+    # Arrange
+    problems = [
+        {
+            "description": "Cena poza zakresem",
+            "status": "warn",
+            "failures": 5,
+            "relation_name": "t2",
+        }
+    ]
+    examples = {"t2": [{"bk": f"id{i}"} for i in range(5)]}
+
+    # Act
+    result = format_quality_report("2026-10-14", problems, examples, max_examples=2)
+
+    # Assert
+    assert result.count("otodom.pl") == 2
+
+
+def test_format_quality_report_without_examples():
+    """Problem bez przykładowych wierszy: jest opis, nie ma linków, funkcja się nie wywala."""
+    # Arrange
+    problems = [
+        {
+            "description": "not_null_bk",
+            "status": "fail",
+            "failures": 1,
+            "relation_name": "t_brak",
+        }
+    ]
+    examples = {}
+
+    # Act
+    result = format_quality_report("2026-10-14", problems, examples)
+
+    # Assert
+    assert "not_null_bk" in result
+    assert result.count("otodom.pl") == 0
+
+
+def test_format_quality_report_over_threshold():
+    """Zbyt długi raport jest przycinany do limitu Telegrama i kończy się znakiem …"""
+    # Arrange
+    problems = [
+        {
+            "description": f"Test nr {i}",
+            "status": "warn",
+            "failures": 1,
+            "relation_name": f"t{i}",
+        }
+        for i in range(200)
+    ]
+
+    # Act
+    result = format_quality_report("2026-10-14", problems, {})
+
+    # Assert
+    assert len(result) <= MAX_TELEGRAM_LENGTH
+    assert result.endswith("…")
