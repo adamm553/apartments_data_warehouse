@@ -251,6 +251,8 @@ Filtry wierszy (stosowane do surowego tekstu, **przed** czyszczeniem wartości):
 
 Tabele i widoki tworzą się automatycznie przy pierwszym uruchomieniu.
 
+Przykładowe DAG-i Airflow są wyłączone (`AIRFLOW__CORE__LOAD_EXAMPLES: 'false'` w `docker-compose.yaml`), więc w UI widać tylko `apartment_scrapper` i `maintenance`. Zmiany zmiennych środowiskowych w compose wymagają `docker compose up -d`, żeby kontenery zostały odtworzone z nową konfiguracją.
+
 ## dbt (w trakcie wdrażania)
 
 Transformacje od stagingu w górę są stopniowo przenoszone do projektu dbt w katalogu `dbt/` (dbt Core z adapterem `dbt-postgres`, baza Neon). Do czasu pełnego przełączenia modele dbt mają sufiks `_dbt`, żeby nie nadpisywać widoków używanych przez DAG.
