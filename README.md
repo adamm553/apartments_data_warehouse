@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/adamm553/apartments_data_warehouse/actions/workflows/tests.yml/badge.svg)](https://github.com/adamm553/apartments_data_warehouse/actions/workflows/tests.yml)
 
-Pipeline ETL, który codziennie pobiera ogłoszenia sprzedaży mieszkań w Katowicach z serwisu Otodom, czyści je i przechowuje z pełną historią zmian. Projekt zbudowany w Apache Airflow w architekturze medalionowej (bronze → silver → gold).
+Pipeline ETL, który codziennie pobiera ogłoszenia sprzedaży mieszkań w Katowicach z serwisu Otodom, czyści je i przechowuje z pełną historią zmian. Projekt zbudowany w Apache Airflow (ekstrakcja, parsowanie i czyszczenie w Pythonie) i dbt (historia SCD2 i warstwa gold) w architekturze medalionowej (bronze → silver → gold).
 
 ## Architektura
 
@@ -14,24 +14,32 @@ transform_data            parsowanie ofert, deduplikacja
    │
    ▼
 apartments_bronze         surowe dane, codzienny snapshot          [load_data]
-   │
+   │                      sanity check liczby ofert                [sanity_check_bronze]
    ▼
 stg_apartments            oczyszczony snapshot z bieżącego dnia     [create_staging_table]
    │
+   ▼  ───────────────────────────── dbt ─────────────────────────────
+apartments_silver         historia ofert (SCD2, snapshot dbt)       [dbt_snapshot]
+   │
+   ├──▶ gold_new_offers_by_district   nowe oferty per dzielnica i dzień    [dbt_run]
+   └──▶ gold_recommended_offers       nowe oferty spełniające kryteria     [dbt_run]
+   │
    ▼
-apartments_silver         historia ofert (SCD typu 2)               [process_silver_layer]
-   │
-   ├──▶ gold_new_offers_by_district   nowe oferty per dzielnica i dzień    [process_gold_layer]
-   │
-   └──▶ gold_recommended_offers       nowe oferty spełniające kryteria     [send_recommendations]
-                                      → wiadomość na Telegram
+testy danych dbt                                                      [dbt_test]
+   ├──▶ raport jakości na Telegram                                    [report_data_quality]
+   └──▶ polecane oferty na Telegram                                   [send_recommendations]
 ```
 
-Po silver łańcuch się rozgałęzia: `process_gold_layer` i `send_recommendations` działają równolegle.
+Python w Airflow pobiera, parsuje, czyści i ładuje dane do bronze i stagingu. Wszystko od stagingu w górę (historia i gold) buduje dbt. `send_recommendations` tylko czyta gotowy model `gold_recommended_offers`.
+
+**Historia migracji na dbt:** do 15.10.2026 silver i gold były budowane ręcznym SQL-em (`process_silver_layer`, `process_gold_layer`). Od 13.10 obie ścieżki działały równolegle z testem rekoncyliacji; rozjazd wykrył, że ręczne SCD2 gubi zmiany przy kilku runach z tym samym `ds` (błąd `UniqueViolation`), a dbt zapisuje je poprawnie, więc 15.10 przełączono pipeline na dbt (szczegóły: sekcja „dbt → Migracje”).
+
+Między `load_data` a stagingiem działa `sanity_check_bronze`, który zatrzymuje pipeline przy podejrzanie małej liczbie ofert.
 
 Na Telegram trafiają dwa rodzaje wiadomości:
 - **polecane oferty**: do 5 nowych ofert z danego dnia, spełniających kryteria (dzielnica + link),
-- **status DAG-a**: sukces z liczbą pobranych ofert albo porażka z powodem.
+- **raport jakości danych**: testy dbt z ostrzeżeniami lub błędami, z linkami do przykładowych ofert (task `report_data_quality`, tylko gdy coś nie przeszło),
+- **status DAG-a**: sukces z liczbą ofert i średnią z 7 dni (callback DAG-a) albo porażka konkretnego taska z jego nazwą i treścią wyjątku (callback taska w `default_args`, wysyłany po ostatniej nieudanej próbie).
 
 ## Stack
 
@@ -40,7 +48,7 @@ Na Telegram trafiają dwa rodzaje wiadomości:
 | Orkiestracja | Apache Airflow 2.10 (Docker Compose, CeleryExecutor) |
 | Baza danych | PostgreSQL w chmurze ([Neon](https://neon.com)) |
 | Scraping | `requests`, `BeautifulSoup` |
-| Transformacje | `pandas` (staging), SQL (silver, gold) |
+| Transformacje | `pandas` (staging), dbt Core + `dbt_utils` (silver, gold, testy danych) |
 | Powiadomienia | Telegram Bot API |
 
 ## Model danych
@@ -52,41 +60,30 @@ Codzienny snapshot ofert w surowej postaci (wszystkie kolumny jako tekst).
 ### `stg_apartments`
 Tabela robocza: oczyszczony snapshot **tylko z bieżącego runu** (typy liczbowe, filtr na Katowice). Nadpisywana przy każdym uruchomieniu.
 
-### `apartments_silver` (SCD typu 2)
-Historia ofert. Każda zmiana danych oferty tworzy nową wersję wiersza.
+### `apartments_silver` (SCD typu 2, snapshot dbt)
+Historia ofert budowana przez `dbt snapshot`. Każda zmiana danych oferty tworzy nową wersję wiersza.
 
 | Kolumna | Znaczenie |
 |---|---|
-| `id` | klucz techniczny (surrogate key) |
 | `bk` | ID oferty z Otodom (business key) |
-| `valid_from` | data, od której wersja obowiązuje |
-| `valid_to` | data końca obowiązywania (wyłącznie). `9999-12-31` oznacza wersję aktualną |
+| kolumny danych | `tytul`, `cena`, `pokoje`, `powierzchnia`, `ulica`, `dzielnica`, `miasto`, `piętro` (jak w `stg_apartments`) |
+| `dbt_valid_from` | początek obowiązywania wersji: data logiczna runu (`ds`) jako `timestamp` |
+| `dbt_valid_to` | koniec obowiązywania (wyłącznie). `9999-12-31` oznacza wersję aktualną |
+| `dbt_scd_id`, `dbt_updated_at` | kolumny techniczne dbt (identyfikator wersji, moment jej zarejestrowania) |
 
-Przedziały ważności są półotwarte: `[valid_from, valid_to)`.
-Ograniczenie `UNIQUE (bk, valid_to)` gwarantuje maksymalnie jedną aktualną wersję oferty.
+Przedziały ważności są półotwarte: `[dbt_valid_from, dbt_valid_to)`. Oferty, które zniknęły ze stagingu, są zamykane (`hard_deletes: invalidate`). Unikalność wersji aktualnej pilnują testy dbt.
 
-Aktualny stan rynku: `SELECT * FROM apartments_silver WHERE valid_to = '9999-12-31';`
+Aktualny stan rynku: `SELECT * FROM apartments_silver WHERE dbt_valid_to = '9999-12-31';`
 
-### `gold_new_offers_by_district` (materialized view)
+Poprzednia, ręczna historia jest zachowana jako tabela `apartments_silver_legacy` (kolumny `valid_from`/`valid_to`, typ `date`), nieaktualizowana od 15.10.2026.
+
+### `gold_new_offers_by_district` (widok, model dbt)
 Liczba ofert, które pojawiły się po raz pierwszy, w podziale na dzielnicę i dzień.
 
-> Zmiana definicji widoku wymaga ręcznego `DROP MATERIALIZED VIEW gold_new_offers_by_district;`. Task tworzy go przez `CREATE ... IF NOT EXISTS`.
+### `gold_recommended_offers` (widok, model dbt)
+Nowe oferty, których aktualna wersja jest nadal pierwszą wersją (niezmienione od pojawienia się) i spełnia kryteria wyszukiwania. Kryteria są zmiennymi dbt (`vars` w `dbt_project.yml`, sekcja „dbt → Struktura”).
 
-### `gold_recommended_offers` (view)
-Nowe oferty (pierwsze pojawienie się w silver), których **aktualna wersja** spełnia kryteria wyszukiwania. Kryteria są zapisane w definicji widoku (`WHERE`):
-
-| Kryterium | Wartość |
-|---|---|
-| cena | 350 000 – 450 000 zł |
-| pokoje | 3 |
-| powierzchnia | 40 – 55 m² |
-| dzielnica | lista wybranych dzielnic |
-
-Kolumny: `bk`, `tytul`, `cena`, `powierzchnia`, `dzielnica`, `pierwsza_data_dodania`.
-
-Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzięki temu rerun starszego dnia zwraca oferty z tamtego dnia).
-
-> Zwykły widok (`CREATE OR REPLACE VIEW`) jest tworzony przy każdym runie, więc zmiana kryteriów w kodzie trafia do bazy automatycznie przy następnym uruchomieniu. Wyjątek: usunięcie lub zmiana typu kolumny wymaga ręcznego `DROP VIEW`.
+Kolumny: `bk`, `tytul`, `cena`, `powierzchnia`, `dzielnica`, `pierwsza_data_dodania`. Widok **nie filtruje po dacie**: filtr `pierwsza_data_dodania = ds` nakłada task `send_recommendations`.
 
 ## Taski DAG-a `apartment_scrapper`
 
@@ -95,10 +92,25 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 | `extract_data` | Wywołuje `scraping.fetch_offers()`. Zwraca (XCom `return_value`) listę HTML ofert, a liczbę unikalnych ofert zapisuje do XCom pod kluczem `offer_count`. |
 | `transform_data` | Wywołuje `parsing.parse_offers(htmls, ds)`: parsuje HTML każdej oferty (cena, pokoje, powierzchnia, adres, piętro), pomija oferty bez ID, z niepełnym adresem i duplikaty. Wartości zostają surowym tekstem — konwersja typów dzieje się dopiero w `create_staging_table`. |
 | `load_data` | Zapisuje oferty do `apartments_bronze` (upsert po `bk` + data). |
+| `sanity_check_bronze` | Sanity check liczby ofert: porównuje liczbę ofert w bronze z dnia `ds` ze średnią dzienną z 7 poprzednich dni (`sql/bronze_volume_check.sql` + `quality.check_offer_volume`). Poniżej 50% średniej rzuca `ValueError` i zatrzymuje cały dalszy pipeline (staging i dbt), żeby awaria scrapera nie zamknęła ofert w historii SCD2. Brak historii z 7 dni = check pominięty z ostrzeżeniem. |
 | `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, wywołuje `cleansing.clean_offers(df)` (filtry + konwersja typów) i zapisuje wynik do `stg_apartments`. |
-| `process_silver_layer` | Aktualizuje historię SCD2 w jednej transakcji: najpierw zamyka zmienione i zniknięte oferty (`UPDATE`), potem wstawia nowe i zmienione (`INSERT`). Kolejność jest istotna. |
-| `process_gold_layer` | Tworzy (jeśli nie istnieje) i odświeża widok zmaterializowany gold. |
-| `send_recommendations` | Tworzy/aktualizuje widok `gold_recommended_offers`, pobiera z niego oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram jako jedną wiadomość: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
+| `dbt_deps` | `dbt deps`: pobiera paczki dbt (`dbt_utils`) według `package-lock.yml`. |
+| `dbt_snapshot` | `dbt snapshot --vars 'run_date: {{ ds }}'`: aktualizuje historię `apartments_silver`, z datą logiczną runu jako `dbt_valid_from`. |
+| `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`). |
+| `dbt_test` | `dbt test --store-failures`: testy danych (snapshot, gold, zakresy na stagingu). Błędne wiersze trafiają do schematu `public_dbt_test__audit`. |
+| `send_recommendations` | Po `dbt_test` (przy błędzie testów rekomendacje nie są wysyłane, raport jakości tak): pobiera z modelu `gold_recommended_offers` oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
+| `report_data_quality` | Po `dbt_test` (`trigger_rule="all_done"`, więc także gdy testy padną): czyta `dbt/target/run_results.json` i `manifest.json`, wybiera testy `warn`/`fail`/`error` (`quality.find_failed_tests`), pobiera do 3 błędnych wierszy z tabel `--store-failures` i wysyła na Telegram raport z opisami (`meta.alert` testu) i linkami do ofert (`quality.format_quality_report`). Gdy wszystkie testy przeszły, nic nie wysyła. |
+
+## DAG `maintenance` (sprzątanie)
+
+Osobny DAG operacyjny (codziennie, `tags=["maintenance"]`), niezależny od `apartment_scrapper`. Przy porażce wysyła alert przez `notify_task_failure`.
+
+| Task | Opis |
+|---|---|
+| `cleanup_logs` | Usuwa pliki `*.log` z `/opt/airflow/logs` starsze niż `DAYS` (14) dni (`find ... -mtime +14 -print -delete`: każdy usuwany plik jest wypisany w logu taska), potem puste katalogi po starych runach. Reguła wiekowa nie dotyka logów działających tasków (są świeżo modyfikowane), więc DAG nie musi być koordynowany z innymi. |
+| `cleanup_metadata_db` | `airflow db clean --clean-before-timestamp {{ macros.ds_add(ds, -14) }} --yes`: usuwa z bazy metadanych Airflow historię runów, tasków i XCom starszą niż 14 dni. |
+
+Uwaga: nowe DAG-i są domyślnie wstrzymane (`AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'`), więc `maintenance` trzeba raz włączyć w UI. Sprawdzenie pojedynczego taska bez uruchamiania całego DAG-a: `docker compose exec airflow-worker airflow tasks test maintenance cleanup_logs <data>`.
 
 ## Struktura kodu
 
@@ -110,12 +122,12 @@ dags/
     ├── notifications.py      wiadomości na Telegram, callbacki DAG-a
     ├── parsing.py            parsowanie HTML ofert do słowników (surowy tekst)
     ├── cleansing.py          czyszczenie danych do stagingu (tekst → liczby)
+    ├── quality.py            checki jakości danych (sanity check liczby ofert)
     ├── sql_loader.py         wczytywanie zapytań z katalogu sql/
-    └── sql/                  zapytania SQL (DDL i transformacje bronze/silver/gold)
+    └── sql/                  zapytania SQL warstwy bronze
         ├── bronze_create.sql
-        ├── silver_create.sql, silver_update.sql, silver_insert.sql
-        ├── gold_new_offers_by_district.sql
-        └── gold_recommended_offers.sql
+        └── bronze_volume_check.sql
+dbt/                          projekt dbt: snapshot silver, modele gold, testy danych, migracje
 ```
 
 Zasada podziału: moduły w `apartments/` nie importują Airflow (wyjątek: `notifications.py`, który czyta Airflow Variables). Taski w DAG-u tylko wywołują funkcje z modułów i obsługują XCom. Dzięki temu logikę można uruchomić i przetestować w zwykłym Pythonie, np.:
@@ -160,21 +172,29 @@ Szczegółowe reguły: sekcja „Czyszczenie danych (staging)”. Uwaga: pomiar 
 
 ### `apartments/sql_loader.py` i `apartments/sql/`
 
-Zapytania SQL leżą w osobnych plikach `.sql` (podświetlanie składni, można je uruchomić ręcznie w konsoli Neon). Parametry w stylu `%(data)s` zostają w plikach i są podstawiane przez `hook.run(..., parameters=...)`. Krótkie zapytania (`REFRESH MATERIALIZED VIEW`, `SELECT` w `create_staging_table`) zostały w kodzie tasków.
+Zapytania SQL leżą w osobnych plikach `.sql` (podświetlanie składni, można je uruchomić ręcznie w konsoli Neon). Parametry w stylu `%(data)s` zostają w plikach i są podstawiane przez `hook.run(..., parameters=...)`. Krótkie zapytania (`SELECT` w `create_staging_table` i `send_recommendations`) zostały w kodzie tasków. SQL warstw silver i gold jest w projekcie dbt.
 
 | Element | Opis |
 |---|---|
 | `SQL_DIR` | Katalog `apartments/sql/`, wyznaczony względem pliku modułu (`Path(__file__)`), a nie bieżącego katalogu procesu. Dzięki temu działa w workerze Airflow niezależnie od tego, gdzie proces wystartował. |
 | `load_sql(name, directory=SQL_DIR) -> str` | Zwraca treść pliku `directory/name` (UTF-8). Rzuca `FileNotFoundError`, gdy pliku nie ma, i `ValueError` z nazwą pliku, gdy plik jest pusty lub zawiera same białe znaki (zamiast mało czytelnego `can't execute an empty query` z Postgresa). Parametr `directory` służy do testów (`tmp_path`). |
 
+
+### `apartments/quality.py`
+
+| Funkcja | Opis |
+|---|---|
+| `check_offer_volume(today, avg_7d, min_ratio=0.5) -> None` | Rzuca `ValueError`, gdy `today < min_ratio * avg_7d` (wynik dokładnie na progu przechodzi). Komunikat zawiera liczbę ofert, średnią i próg, bo trafia do alertu na Telegram. Przy `avg_7d is None` (brak historii) pomija check z ostrzeżeniem. Średnia przychodzi z SQL-a jako `float` (`::float`), bo `numeric` z Postgresa to w Pythonie `Decimal`, którego nie da się mnożyć przez `float`. |
+| `find_failed_tests(run_results, manifest) -> list[dict]` | Łączy artefakty dbt po `unique_id` i zwraca testy o statusie `warn`/`fail`/`error` jako słowniki `description` (z `config.meta.alert`, zapasowo nazwa testu), `status`, `failures`, `relation_name`. Pusta lista, gdy wszystko przeszło. |
+| `format_quality_report(ds, problems, examples, max_examples=MAX_EXAMPLES) -> str` | Składa wiadomość: nagłówek z datą i liczbą problemów, dla każdego problemu opis, status i liczba wierszy oraz najwyżej `max_examples` linków do ofert (tylko wiersze z `bk`). Przycina do `MAX_TELEGRAM_LENGTH` (4096, limit Telegrama) i kończy znakiem `…`, jeśli ucięto. |
 ### `apartments/notifications.py`
 
 | Funkcja | Opis |
 |---|---|
 | `current_time_pl()` | Zwraca bieżącą godzinę w strefie `Europe/Warsaw` jako `HH:MM:SS` (kontenery Airflow działają w UTC). |
 | `send_telegram(text)` | Wysyła wiadomość przez Telegram Bot API. Token i chat ID pobiera z Airflow Variables. Rzuca wyjątek przy błędzie HTTP. |
-| `notify_success(context)` | Callback sukcesu DAG-a. Wysyła wiadomość z datą logiczną runu (`ds`), godziną wysłania i liczbą pobranych ofert (z XCom `offer_count`). |
-| `notify_failure(context)` | Callback porażki DAG-a. Wysyła wiadomość z datą logiczną runu, godziną wysłania i powodem błędu. |
+| `notify_success(context)` | Callback sukcesu DAG-a (wywoływany tylko, gdy wszystkie taski przeszły, więc oznacza też zaliczony sanity check i testy dbt). Wysyła datę `ds`, godzinę oraz liczbę ofert w bronze z dnia runu i średnią z 7 dni (XCom `today` / `avg_7d` z `sanity_check_bronze`); przy braku historii zamiast średniej pisze „brak historii”. |
+| `notify_task_failure(context)` | Callback porażki **taska** (`default_args`, działa dla każdego taska). Wysyła datę `ds`, godzinę, `task_id` i treść wyjątku z kontekstu (`context.get("exception")`), więc szczegóły pochodzą z komunikatu wyjątku danego taska. |
 
 ## Czyszczenie danych (staging)
 
@@ -214,6 +234,136 @@ Filtry wierszy (stosowane do surowego tekstu, **przed** czyszczeniem wartości):
 
 Tabele i widoki tworzą się automatycznie przy pierwszym uruchomieniu.
 
+Przykładowe DAG-i Airflow są wyłączone (`AIRFLOW__CORE__LOAD_EXAMPLES: 'false'` w `docker-compose.yaml`), więc w UI widać tylko `apartment_scrapper` i `maintenance`. Zmiany zmiennych środowiskowych w compose wymagają `docker compose up -d`, żeby kontenery zostały odtworzone z nową konfiguracją.
+
+## dbt
+
+Warstwy silver i gold oraz testy danych są w projekcie dbt w katalogu `dbt/` (dbt Core z adapterem `dbt-postgres`, baza Neon). W Airflow dbt uruchamiają taski `dbt_deps`, `dbt_snapshot`, `dbt_run` i `dbt_test`.
+
+### Obraz Dockera (dbt w kontenerach Airflow)
+
+Kontenery Airflow działają na własnym obrazie `apartments-airflow:dev` (`Dockerfile` w katalogu głównym), budowanym przez `docker compose up -d --build`:
+
+- bazą jest `apache/airflow:2.10.1`,
+- dbt jest zainstalowany w **osobnym** venv `/opt/dbt_venv` (z `requirements-dbt.txt`), bo jego zależności kolidują z Airflow; wywołanie: `/opt/dbt_venv/bin/dbt ...`,
+- dodatkowo instalowany jest `git` (wymagany przez `dbt debug` / `dbt deps`).
+
+W `docker-compose.yaml`:
+
+| Ustawienie | Po co |
+|---|---|
+| `image: apartments-airflow:dev` + `build: .` | compose buduje obraz z `Dockerfile` i nadaje mu tę nazwę (nie nadpisuje oficjalnego `apache/airflow`) |
+| volume `./dbt:/opt/airflow/dbt` | projekt dbt widoczny w kontenerach bez przebudowy obrazu |
+| `DBT_PROFILES_DIR=/opt/airflow/dbt` | dbt czyta `dbt/profiles.yml` z repo (bez haseł, tylko `env_var`) |
+| `NEON_HOST`, `NEON_USER`, `NEON_PASSWORD`, `NEON_DB` | dane połączenia z głównego `.env` (ignorowany przez gita, format `KLUCZ=wartość`); ustawione tylko w `airflow-worker`, bo przy `CeleryExecutor` taski wykonuje worker. Przy zmianie na `LocalExecutor` trzeba je przenieść do schedulera |
+
+Sprawdzenie: `docker compose exec airflow-worker bash -c "cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt debug"`.
+
+### Instalacja (lokalnie)
+
+```bash
+python3.12 -m venv .venv            # Python 3.12, jak w obrazie Airflow
+source .venv/bin/activate
+pip install -r requirements-dev.txt -r requirements-dbt.txt
+```
+
+dbt ma osobny plik zależności (`requirements-dbt.txt`), bo jego zależności kolidują z zależnościami Airflow (job `dag-import` w CI instaluje Airflow z plikiem constraints).
+
+### Połączenie z bazą
+
+Profil leży poza repo, w `~/.dbt/profiles.yml`, i nie zawiera haseł, tylko odwołania do zmiennych środowiskowych:
+
+```yaml
+apartments:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('NEON_HOST') }}"
+      user: "{{ env_var('NEON_USER') }}"
+      password: "{{ env_var('NEON_PASSWORD') }}"
+      dbname: "{{ env_var('NEON_DB') }}"
+      port: 5432
+      schema: public
+      sslmode: require
+      threads: 4
+```
+
+Wartości zmiennych trzymaj w `dbt/.env` (plik jest ignorowany przez gita) w postaci linii `export NEON_HOST=...` i ładuj komendą `source dbt/.env`. Sprawdzenie połączenia: `cd dbt && dbt debug`.
+
+### Struktura
+
+| Element | Opis |
+|---|---|
+| `models/sources.yml` | źródło `otodom.stg_apartments` (ładowane przez Airflow, dbt go nie tworzy) z testami zakresów |
+| `snapshots/apartments_snapshot.yml` → `apartments_silver` | historia ofert (SCD2) |
+| `models/gold/` | modele gold, materializowane jako widoki (`+materialized: view` w `dbt_project.yml`) |
+| `gold_new_offers_by_district` | liczba ofert, które pojawiły się po raz pierwszy, per dzielnica i dzień (`ref('apartments_silver')`, daty jako `dbt_valid_from::date`) |
+| `gold_recommended_offers` | nowe, niezmienione oferty spełniające kryteria wyszukiwania (źródło powiadomień) |
+| `macros/snapshot_get_time.sql` | nadpisuje czas snapshotu datą `run_date` przekazaną z Airflow (`ds`); bez niej używa aktualnego czasu |
+| `migrations/` | jednorazowe skrypty zmian danych (uruchamiane ręcznie w transakcji, przy wstrzymanym DAG-u) |
+
+Uruchomienie lokalne: `dbt build --vars 'run_date: <data>'` (snapshot → modele → testy w kolejności z grafu) albo pojedynczo `dbt snapshot`, `dbt run --select <model>`, `dbt test`.
+
+Kryteria rekomendacji są zmiennymi dbt w `dbt_project.yml` (`vars`), a nie wartościami wpisanymi w SQL:
+
+| Zmienna | Znaczenie |
+|---|---|
+| `recommended_min_price`, `recommended_max_price` | zakres ceny w zł |
+| `recommended_rooms` | liczba pokoi |
+| `recommended_min_area`, `recommended_max_area` | zakres powierzchni w m² |
+| `recommended_districts` | lista dzielnic |
+
+Jednorazowa zmiana bez edycji pliku: `dbt run --select gold_recommended_offers --vars '{recommended_rooms: 2}'`.
+
+### Snapshot `apartments_silver` (SCD2)
+
+Historia ofert budowana przez dbt ze źródła `stg_apartments`. Mapowanie na ręczne SCD2 z `dags/apartments/sql/silver_*.sql`:
+
+| Ręczne SCD2 | Snapshot dbt |
+|---|---|
+| klucz `bk` | `unique_key: bk` |
+| porównanie kolumn (`IS NOT DISTINCT FROM`) | `strategy: check`, `check_cols`: cena, tytul, pokoje, powierzchnia, ulica, dzielnica, miasto, piętro |
+| `valid_from` / `valid_to` | `dbt_valid_from` / `dbt_valid_to` (`timestamp`) |
+| `valid_to = '9999-12-31'` dla wersji aktualnej | `dbt_valid_to_current: "'9999-12-31'::timestamp"` |
+| zamykanie ofert, które zniknęły ze stagingu | `hard_deletes: invalidate` |
+
+Strategia `check`, a nie `timestamp`: Otodom nie podaje daty modyfikacji oferty, a data pobrania zmienia się codziennie dla każdej oferty, więc zmianę da się wykryć tylko przez porównanie wartości.
+
+> Data wersji: makro `snapshot_get_time` używa zmiennej `run_date` (w DAG-u `{{ ds }}`), więc `dbt_valid_from` to data logiczna runu, a backfill zapisuje historię pod właściwym dniem. Ręczne `dbt snapshot` bez `run_date` używa aktualnego czasu.
+
+
+### Migracje
+
+Snapshot uruchomiony pierwszy raz 2026-10-08 nie miał historii sprzed tej daty (zimny start): wszystkie oferty wyglądałyby na „nowe” w dniu pierwszego uruchomienia. **001: historia do snapshotu.** Historię przeniesiono jednorazowo ze starego (ręcznego) silvera skryptem `dbt/migrations/001_silver_history_to_dbt_snapshot.sql`:
+
+- mapowanie: `valid_from` → `dbt_valid_from` i `dbt_updated_at`, `valid_to` → `dbt_valid_to` (rzutowanie `date` → `timestamp`), `dbt_scd_id = md5(bk || '|' || dbt_updated_at)`, czyli tym samym wzorem co dbt,
+- pominięto 5 wersji o zerowej długości (`valid_from = valid_to`), powstałych przy ponownych uruchomieniach DAG-a tego samego dnia. Przedział `[d, d)` nie obejmuje żadnego dnia, a takie wiersze dawałyby zduplikowane `dbt_scd_id`,
+- skrypt działa w transakcji z checkami (liczba wierszy, liczba wersji aktualnych, unikalność `dbt_scd_id`); `COMMIT` wykonuje się ręcznie po sprawdzeniu wyników. Przed migracją wykonano kopię `apartments_silver_dbt_backup`,
+- weryfikacja po migracji: `dbt test` i kolejny `dbt snapshot` przeszły bez błędów.
+- skrypt jest powtarzalny (`TRUNCATE` + `INSERT`): 13.10.2026 uruchomiono go ponownie (przy wstrzymanym DAG-u, z kopią `apartments_silver_dbt_backup_20261013`), żeby usunąć wersje zapisane podczas testów z czasem uruchomienia zamiast `ds` i zacząć tryb równoległy od identycznego stanu.
+- porównanie modelu `gold_new_offers_by_district_dbt` (na snapshocie) ze starym widokiem `gold_new_offers_by_district` (`EXCEPT` w obie strony) wykazało 5 różnic, każda o 1 ofertę, w dniach 2, 5 i 7 października. To błąd **starego** widoku: oferty z wersją o zerowej długości mają w `apartments_silver` dwa wiersze z tym samym `valid_from`, więc `JOIN` po `valid_from = najst_data` liczył je dwukrotnie (`count(*)`). Model dbt liczy je raz i jest poprawny. Raporty sprzed przełączenia na dbt mogą być w tych dniach zawyżone.
+
+**002: wersje o zerowej długości** (`002_remove_zero_length_versions.sql`, 15.10.2026). Usunięto 5 wersji `dbt_valid_from = dbt_valid_to` powstałych przy trzech runach z tym samym `ds` 14.10. Kopie: `apartments_silver_dbt_backup_20261015`, `apartments_silver_backup_20261015` (ręczne SCD2).
+
+**003: przełączenie** (`003_switch_to_dbt_silver.sql`, 15.10.2026, przy wstrzymanym DAG-u, w jednej transakcji): `apartments_silver` → `apartments_silver_legacy`, `apartments_silver_dbt` → `apartments_silver`, usunięcie starych widoków gold i modeli `*_dbt`. Migracji 001 **nie** uruchomiono ponownie, bo po rozjeździe z 14.10 to historia dbt była poprawniejsza od ręcznej. `apartments_silver_legacy` zostaje jako archiwum do czasu potwierdzenia stabilności.
+
+### Paczki dbt
+
+`dbt/packages.yml` deklaruje paczkę `dbt-labs/dbt_utils` (zakres `>=1.3.0, <2.0.0`), a `dbt/package-lock.yml` przypina zainstalowaną wersję (1.4.1). Paczki pobiera `dbt deps` do `dbt_packages/` (ignorowany przez gita). W DAG-u robi to task `dbt_deps` na początku ścieżki dbt, bo katalog `dbt/` jest montowany jako volume i paczki z obrazu byłyby przez niego przykryte. To paczki dbt (makra/testy SQL), a nie Pythona: nie trafiają do `requirements-*.txt`.
+
+### Testy danych (dbt)
+
+Uruchomienie: `dbt test` (w katalogu `dbt/`). Testy sprawdzają dane w bazie, a nie kod:
+
+| Test | Rodzaj | Co sprawdza |
+|---|---|---|
+| `not_null` na `bk` w `apartments_silver` | generic (YAML w `snapshots/apartments_snapshot.yml`) | każda wersja oferty ma klucz |
+| `unique` na `bk` z `where: dbt_valid_to = '9999-12-31'` | generic z filtrem | każda oferta ma najwyżej jedną aktualną wersję (odpowiednik `UNIQUE(bk, valid_to)` w ręcznym SCD2) |
+| `tests/assert_bk_unique_current_versions.sql` | singular (własne zapytanie, zwraca błędne wiersze) | to samo co powyżej; przykład testu singular |
+| `dbt_utils.accepted_range` na `stg_apartments` (`cena`, `powierzchnia`, `pokoje`) | generic z paczki `dbt_utils`, na **źródle** | zakresy: cena 100 tys.–10 mln zł, powierzchnia 10–250 m², pokoje 1–10. `warn_if: ">0"` (nietypowe oferty, np. udziały, tylko ostrzegają), `error_if: ">20"` (masowe przekroczenie = prawdopodobny błąd parsowania, blokuje). `NULL` przechodzi test (brak wartości to osobny problem) |
+| `dbt_utils.accepted_range` na `stg_apartments.piętro` | generic, na źródle | -1–10, `severity: error` bez progu: wartość spoza zakresu może wynikać tylko z błędu w `clean_floor` |
+
 ## Testy
 
 Testy jednostkowe modułów z `dags/apartments/` (bez Airflow i bez sieci) leżą w `tests/`.
@@ -228,13 +378,24 @@ Testy uruchamiają się automatycznie w **GitHub Actions** (`.github/workflows/t
 
 `pytest.ini` dodaje `dags/` do `sys.path` (tak samo robi Airflow), dlatego w testach importujemy `from apartments.parsing import ...`.
 
+## Znane cechy danych
+
+Świadomie **nie** są filtrowane w stagingu (silver ma odzwierciedlać rynek; filtr dodaje się w konkretnym modelu gold, jak kryteria w `gold_recommended_offers`). Wychwytują je testy zakresów jako ostrzeżenia:
+
+- **udziały w mieszkaniach** (np. 1/6 udziału za ok. 38 tys. zł): bardzo niskie ceny,
+- **projekty inwestycyjne / całe budynki** z jedną dużą powierzchnią (np. 500 m²),
+- **oferty bez ceny** („Zapytaj o cenę”): `cena` = `NULL`, kilkadziesiąt dziennie,
+- **piętro 10 oznacza 10 lub wyżej**: Otodom pokazuje wyższe piętra jako „> 10”, więc dokładnego piętra nie da się odczytać.
+
+Raporty liczące średnie (np. cena za m² per dzielnica) powinny te przypadki odfiltrować.
+
 ## Znane ograniczenia i plany
 
 - Otodom deklaruje 72 oferty na stronę, a HTML zawiera ok. 51. Do zbadania, czy snapshot jest kompletny (ma to wpływ na wykrywanie „zniknięć” w SCD2).
 - Lista ofert w HTML przechodzi przez XCom (kilka MB). Planowane: parsowanie danych z JSON-a `__NEXT_DATA__` zamiast HTML-a.
-- SCD2 zakłada maksymalnie jedną zmianę oferty dziennie (`UNIQUE (bk, valid_to)`). Druga zmiana tej samej oferty tego samego dnia (np. rerun po zmianie reguł czyszczenia) kończy się błędem `UniqueViolation`; transakcja jest wtedy wycofywana. Planowane: nadpisywanie wersji utworzonej tego samego dnia zamiast jej zamykania.
+- Kilka runów z tym samym `ds`: jeśli oferta zmieni się między nimi, snapshot tworzy wersję o zerowej długości (`dbt_valid_from = dbt_valid_to`), niewidoczną w zapytaniach o stan na dany dzień. Taka wersja ma ten sam `dbt_scd_id` co następna, więc przy kolejnej zmianie oferty dbt zaktualizuje `dbt_valid_to` w obu wierszach. Unikać wielokrotnych runów tego samego dnia; ewentualne wersje zerowe można usunąć jak w migracji 002.
+- `apartments_silver_legacy` i kopie `*_backup_*` do usunięcia po okresie stabilnego działania dbt.
 - `load_data` wstawia `tuple(oferta.values())`, czyli zależy od **kolejności kluczy** w słowniku z `parse_offer` (musi odpowiadać kolejności kolumn w `INSERT`). Testy tego nie wychwycą, bo `==` na słownikach ignoruje kolejność. Planowane: odwoływanie się do kluczy po nazwie.
-- Sanity check liczby ofert przed aktualizacją silver (ochrona przed zamknięciem wszystkich ofert przy nieudanym scrapingu).
 - `clean_street` usuwa tylko prefiks `ul.`; aleje (`al.`), place (`pl.`) i osiedla (`os.`) zachowują prefiks, więc ta sama ulica może pojawić się w dwóch wariantach, jeśli Otodom zapisze ją niespójnie.
 - Tekst `"Brak danych"` jest zapisywany w `parse_offer` i rozpoznawany w `clean_floor` (ten sam literał w dwóch modułach). Planowane: wspólna stała.
 - Oferty inwestycji deweloperskich (zakresy typu „40-65 m²”, „2-4 pokoje”) są odrzucane w stagingu — wymagają innego sposobu scrapowania. Planowane: pobieranie ich z osobnego źródła (rynek pierwotny) jako ćwiczenie integracji danych z wielu źródeł.

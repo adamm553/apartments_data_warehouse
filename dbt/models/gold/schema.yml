@@ -1,0 +1,45 @@
+version: 2
+
+models:
+  - name: gold_new_offers_by_district
+    description: >
+      Liczba nowych ofert, czyli takich, które pojawiły się w historii po raz
+      pierwszy, w podziale na dzielnicę i dzień. Czyta ze snapshotu
+      `apartments_silver`. Jeden wiersz to jedna para (dzielnica, dzień
+      pierwszego pojawienia się).
+    columns:
+      - name: dzielnica
+        description: "Dzielnica Katowic z adresu oferty, w wersji z dnia pierwszego pojawienia się oferty."
+      - name: najst_data
+        description: "Data pierwszego pojawienia się oferty w historii (najwcześniejsze dbt_valid_from dla danego bk)."
+      - name: liczba_ofert
+        description: "Liczba ofert, które pojawiły się po raz pierwszy w danym dniu w danej dzielnicy."
+        data_tests:
+          - not_null
+
+  - name: gold_recommended_offers
+    description: >
+      Nowe oferty spełniające kryteria wyszukiwania, źródło powiadomień na
+      Telegram (task `send_recommendations` wybiera z niego oferty z dnia `ds`).
+      Kryteria (cena, liczba pokoi, powierzchnia, lista dzielnic) są zdefiniowane
+      jako zmienne `recommended_*` w `dbt_project.yml`. Widok obejmuje tylko
+      oferty, których aktualna wersja jest nadal pierwszą wersją, czyli oferty,
+      które nie zmieniły się od pierwszego pojawienia. Oferta, która później
+      zmieni np. cenę, znika z widoku (świadoma decyzja: liczy się powiadomienie
+      w dniu pojawienia się oferty). Jeden wiersz to jedna oferta.
+    columns:
+      - name: bk
+        description: "Identyfikator oferty z Otodom (business key)."
+        data_tests:
+          - not_null
+          - unique
+      - name: tytul
+        description: "Tytuł oferty z Otodom."
+      - name: cena
+        description: "Cena oferty w zł (zaokrąglona do pełnych złotych)."
+      - name: powierzchnia
+        description: "Powierzchnia mieszkania w m²."
+      - name: dzielnica
+        description: "Dzielnica Katowic z adresu oferty."
+      - name: pierwsza_data_dodania
+        description: "Data pierwszego pojawienia się oferty w historii. Po tej kolumnie task send_recommendations wybiera oferty z dnia ds."
