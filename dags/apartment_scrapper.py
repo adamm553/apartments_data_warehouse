@@ -18,8 +18,11 @@ from apartments.quality import (
 from apartments.scraping import fetch_offers
 from apartments.sql_loader import load_sql
 
-DBT_CMD = "cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt"
-DBT_TARGET_DIR = Path("/opt/airflow/dbt/target")
+DBT_DIR = "/opt/airflow/dbt"
+DBT_BIN = "/opt/dbt_venv/bin/dbt"
+DBT_CMD = f"cd {DBT_DIR} && {DBT_BIN}"
+DBT_TARGET_DIR = Path(DBT_DIR) / "target"
+DBT_STAGING_TARGET_DIR = Path(DBT_DIR) / "target_staging"
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +166,15 @@ def apartment_scrapper():
         send_telegram(format_quality_report(data_uruchomienia, failed_tests, examples))
 
     @task.bash
+    def dbt_test_staging() -> str:
+        return (
+            f"cd {DBT_DIR} && "
+            f"rm -f {DBT_STAGING_TARGET_DIR}/run_results.json {DBT_TARGET_DIR}/run_results.json && "
+            f"{DBT_BIN} test --store-failures --select source:otodom.stg_apartments "
+            f"--target-path {DBT_STAGING_TARGET_DIR}"
+        )
+
+    @task.bash
     def dbt_deps() -> str:
         return DBT_CMD + " deps"
 
@@ -176,7 +188,7 @@ def apartment_scrapper():
 
     @task.bash
     def dbt_test() -> str:
-        return DBT_CMD + " test --store-failures"
+        return DBT_CMD + " test --store-failures --exclude source:otodom.stg_apartments"
 
     raw = extract_data()
     transformed_data = transform_data(raw)
@@ -188,7 +200,7 @@ def apartment_scrapper():
 
     load_task >> sanity >> staging
 
-    staging >> dbt_deps() >> dbt_snapshot() >> dbt_run() >> tests
+    staging >> dbt_deps() >> dbt_test_staging() >> dbt_snapshot() >> dbt_run() >> tests
 
     tests >> report
 

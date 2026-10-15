@@ -26,6 +26,12 @@ sources:
                     error_if: ">20"
                     meta:
                       alert: "Cena poza zakresem 100 tys. - 10 mln zł"
+              - null_percent_below:
+                  arguments:
+                    max_percent: 5
+                  config:
+                    meta:
+                      alert: "Ponad 5% ofert bez ceny: możliwa zmiana HTML na Otodom"
           - name: powierzchnia
             description: "Powierzchnia w m2. W przypadku braku powierzchni wartość NULL."
             data_tests:
@@ -39,6 +45,12 @@ sources:
                     error_if: ">20"
                     meta:
                       alert: "Powierzchnia poza zakresem 10 - 250 m2"
+              - null_percent_below:
+                  arguments:
+                    max_percent: 2
+                  config:
+                    meta:
+                      alert: "Ponad 2% ofert bez powierzchni, możliwa zmiana HTML na Otodom"
           - name: pokoje
             description: "Liczba pokoi. W przypadku braku wartość NULL."
             data_tests:
@@ -52,6 +64,12 @@ sources:
                     error_if: ">20"
                     meta:
                       alert: "Liczba pokoi poza zakresem 1 - 10"
+              - null_percent_below:
+                  arguments:
+                    max_percent: 2
+                  config:
+                    meta:
+                      alert: "Ponad 2% ofert bez liczby pokoi, możliwa zmiana HTML na Otodom"
           - name: piętro
             description: >
               Numer piętra. W przypadku wartości Parter przypisuje wartość 0. 
