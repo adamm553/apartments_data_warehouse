@@ -1,12 +1,13 @@
 snapshots:
-  - name: apartments_silver_dbt
+  - name: apartments_silver
     description: >
       Historia ofert (SCD typu 2) budowana przez dbt ze źródła `stg_apartments`.
       Nowa wersja powstaje, gdy zmieni się którakolwiek z kolumn w `check_cols`.
       Wersja aktualna ma dbt_valid_to = 9999-12-31, a oferty, które zniknęły
-      ze stagingu, są zamykane (hard_deletes: invalidate). Odpowiednik ręcznego
-      `apartments_silver`; dbt_valid_from to czas uruchomienia snapshotu,
-      a nie data logiczna runu Airflow.
+      ze stagingu, są zamykane (hard_deletes: invalidate). dbt_valid_from to data
+      logiczna runu Airflow (`run_date` = `ds`, makro `snapshot_get_time`), a przy
+      ręcznym uruchomieniu bez `run_date` aktualny czas. Zastąpił ręczne SCD2
+      (zachowane jako tabela `apartments_silver_legacy`) 15.10.2026.
     relation: source('otodom', 'stg_apartments')
     config: 
       unique_key: bk

@@ -107,36 +107,9 @@ def apartment_scrapper():
         )
 
     @task
-    def process_silver_layer(**kwargs):
-        data_uruchomienia = kwargs.get("ds")
-        hook = PostgresHook(postgres_conn_id="my_postgres_conn")
-        create_sql = load_sql("silver_create.sql")
-        update_sql = load_sql("silver_update.sql")
-        insert_sql = load_sql("silver_insert.sql")
-
-        # update jest wykonywany najpierw po to, zeby potencjalnie zamknąć rekordy które znikają, wstawiając w valid_to datę kończącą. Inaczej proces moze być źle rozpoznany.
-        hook.run(
-            [create_sql, update_sql, insert_sql], parameters={"data": data_uruchomienia}
-        )
-
-    @task
-    def process_gold_layer():
-        hook = PostgresHook(postgres_conn_id="my_postgres_conn")
-        # zmiana logiki wymaga ręcznego DROP MATERIALIZED VIEW
-        create_sql = load_sql("gold_new_offers_by_district.sql")
-        refresh_sql = """
-        REFRESH MATERIALIZED VIEW gold_new_offers_by_district;
-        """
-
-        hook.run([create_sql, refresh_sql])
-
-    @task
     def send_recommendations(**kwargs):
         data_uruchomienia = kwargs.get("ds")
         hook = PostgresHook(postgres_conn_id="my_postgres_conn")
-
-        create_view_sql = load_sql("gold_recommended_offers.sql")
-        hook.run(create_view_sql)
 
         select_sql = """
             SELECT bk, dzielnica
@@ -210,22 +183,17 @@ def apartment_scrapper():
     load_task = load_data(transformed_data)
     sanity = sanity_check_bronze()
     staging = create_staging_table()
-    silver = process_silver_layer()
     tests = dbt_test()
     report = report_data_quality()
 
     load_task >> sanity >> staging
 
-    # stara ścieżka
-    staging >> silver >> [process_gold_layer(), send_recommendations()]
-
-    # nowa ścieżka
     staging >> dbt_deps() >> dbt_snapshot() >> dbt_run() >> tests
 
-    # rekoncyliacja: test porównuje oba widoki dopiero po aktualizacji starego silver
-    silver >> tests
-
     tests >> report
+
+    # Rekomendacje zostaną wysłane tylko, kiedy testy przejdą. Inaczej mogą przyjść rekomendacje np. z wartościami NULL.
+    tests >> send_recommendations()
 
 
 dag_instance = apartment_scrapper()
