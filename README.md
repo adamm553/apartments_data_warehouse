@@ -117,6 +117,17 @@ Widok **nie filtruje po dacie**: data jest kolumną, a filtr nakłada task (dzi�
 | `dbt_test` | (ścieżka dbt) `dbt test`: testy danych, w tym test rekoncyliacji ze starą ścieżką. Czeka też na `process_silver_layer`. |
 | `report_data_quality` | Po `dbt_test` (`trigger_rule="all_done"`, więc także gdy testy padną): czyta `dbt/target/run_results.json` i `manifest.json`, wybiera testy `warn`/`fail`/`error` (`quality.find_failed_tests`), pobiera do 3 błędnych wierszy z tabel `--store-failures` i wysyła na Telegram raport z opisami (`meta.alert` testu) i linkami do ofert (`quality.format_quality_report`). Gdy wszystkie testy przeszły, nic nie wysyła. |
 
+## DAG `maintenance` (sprzątanie)
+
+Osobny DAG operacyjny (codziennie, `tags=["maintenance"]`), niezależny od `apartment_scrapper`. Przy porażce wysyła alert przez `notify_task_failure`.
+
+| Task | Opis |
+|---|---|
+| `cleanup_logs` | Usuwa pliki `*.log` z `/opt/airflow/logs` starsze niż `DAYS` (14) dni (`find ... -mtime +14 -print -delete`: każdy usuwany plik jest wypisany w logu taska), potem puste katalogi po starych runach. Reguła wiekowa nie dotyka logów działających tasków (są świeżo modyfikowane), więc DAG nie musi być koordynowany z innymi. |
+| `cleanup_metadata_db` | `airflow db clean --clean-before-timestamp {{ macros.ds_add(ds, -14) }} --yes`: usuwa z bazy metadanych Airflow historię runów, tasków i XCom starszą niż 14 dni. |
+
+Uwaga: nowe DAG-i są domyślnie wstrzymane (`AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'`), więc `maintenance` trzeba raz włączyć w UI. Sprawdzenie pojedynczego taska bez uruchamiania całego DAG-a: `docker compose exec airflow-worker airflow tasks test maintenance cleanup_logs <data>`.
+
 ## Struktura kodu
 
 ```
