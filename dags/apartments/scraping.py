@@ -12,6 +12,7 @@ HEADERS = {
 }
 MAX_PAGES = 150
 BASE_URL = "https://www.otodom.pl/pl/wyniki/sprzedaz/mieszkanie/"
+MIN_EXPECTED_PAGES = 10  # stan na 16.10: norma to około 35-43 strony.
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,15 @@ def fetch_offers(max_pages: int = MAX_PAGES) -> tuple[list[str], int]:
 
         nowe_id = id_strony - seen_ids
         if not nowe_id:
+            if page > MIN_EXPECTED_PAGES:
+                logger.info(
+                    f"Na stronie {page} znaleziono {len(oferty)} artykułów i {len(id_strony)} ID ofert."
+                )
+            else:
+                logger.warning(
+                    f"Możliwa awaria strony!!! Scraping zatrzymał się na stronie {page}."
+                    f"{len(oferty)} artykułów i {len(id_strony)} ID ofert."
+                )
             break
         logger.info(f"Strona {page}: {len(nowe_id)} nowych ofert.")
         lista_mieszkan.extend(oferty)
