@@ -8,3 +8,4 @@ __pycache__/
 .venv/
 target_staging/
 target/
+LEARNING.md

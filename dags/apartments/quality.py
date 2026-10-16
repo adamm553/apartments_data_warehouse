@@ -1,3 +1,4 @@
+import json
 import logging
 from pathlib import Path
 
@@ -50,6 +51,8 @@ def find_failed_tests(run_results: dict, manifest: dict) -> list[dict]:
 
     Łączy `run_results.json` (wynik każdego testu) z `manifest.json` (opis testu)
     po `unique_id`. Do wyniku trafiają tylko testy ze statusem z `PROBLEMATIC_STATUS`.
+    Wpisy inne niż testy (np. modele po błędzie `dbt run`) są pomijane: ich awarię
+    zgłasza `on_failure_callback` taska, a raport dotyczy jakości danych.
 
     Args:
         run_results: wczytany `target/run_results.json` po `dbt test`.
@@ -64,6 +67,8 @@ def find_failed_tests(run_results: dict, manifest: dict) -> list[dict]:
     """
     results = []
     for run in run_results["results"]:
+        if not run["unique_id"].startswith("test."):
+            continue
         if run["status"] not in PROBLEMATIC_STATUS:
             continue
         node = manifest["nodes"][run["unique_id"]]
@@ -120,4 +125,27 @@ def format_quality_report(
 
 
 def collect_failed_tests(target_dirs: list[Path]) -> list[dict]:
-    """..."""
+    """Zbiera problemy z testów dbt z kilku katalogów z artefaktami (`--target-path`).
+
+    Dla każdego katalogu wczytuje `run_results.json` i `manifest.json` z tego samego
+    katalogu i przekazuje je do `find_failed_tests`. Katalog bez `run_results.json`
+    (np. task z testami nie wykonał się w tym runie) jest pomijany bez błędu.
+
+    Args:
+        target_dirs: katalogi z artefaktami dbt, w kolejności, w jakiej problemy
+            mają trafić do raportu (np. najpierw testy stagingu, potem pozostałe).
+
+    Returns:
+        Połączona lista problemów (format jak w `find_failed_tests`), w kolejności
+        katalogów. Pusta lista, gdy nie ma problemów albo żadnych plików.
+    """
+    problems = []
+    for target_dir in target_dirs:
+        run_results_path = target_dir / "run_results.json"
+        if not run_results_path.exists():
+            logger.warning(f"Brak {run_results_path}, pomijam katalog.")
+            continue
+        run_results = json.loads(run_results_path.read_text())
+        manifest = json.loads((target_dir / "manifest.json").read_text())
+        problems.extend(find_failed_tests(run_results, manifest))
+    return problems

@@ -1,4 +1,3 @@
-import json
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,7 +11,7 @@ from apartments.parsing import parse_offers
 from apartments.quality import (
     MAX_EXAMPLES,
     check_offer_volume,
-    find_failed_tests,
+    collect_failed_tests,
     format_quality_report,
 )
 from apartments.scraping import fetch_offers
@@ -142,10 +141,8 @@ def apartment_scrapper():
         trigger_rule="all_done": raport wykonuje się także wtedy, gdy dbt_test padnie.
         """
         data_uruchomienia = kwargs.get("ds")
-        run_results = json.loads((DBT_TARGET_DIR / "run_results.json").read_text())
-        manifest = json.loads((DBT_TARGET_DIR / "manifest.json").read_text())
+        failed_tests = collect_failed_tests([DBT_STAGING_TARGET_DIR, DBT_TARGET_DIR])
 
-        failed_tests = find_failed_tests(run_results, manifest)
         if not failed_tests:
             logger.info("Wszystkie testy dbt przeszły, brak raportu jakości.")
             return
