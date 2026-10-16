@@ -142,7 +142,9 @@ cd dags && python3 -c "from apartments.scraping import fetch_offers; html, n = f
 | Element | Opis |
 |---|---|
 | `HEADERS`, `MAX_PAGES`, `BASE_URL` | Stałe: nagłówki HTTP (User-Agent przeglądarki), limit stron (150), bazowy URL wyników Otodom. |
-| `fetch_offers(max_pages=MAX_PAGES) -> tuple[list[str], int]` | Pobiera kolejne strony wyników (przerwa 5 s między requestami), aż strona nie przyniesie nowych ID albo zostanie osiągnięty `max_pages` (wtedy ostrzeżenie w logu). Zwraca krotkę: lista HTML ofert jako `str` (może zawierać duplikaty, które usuwa parsowanie) oraz liczba unikalnych ID. |
+| `MIN_EXPECTED_PAGES` | Próg (10 stron) odróżniający normalny koniec wyników od podejrzanego zatrzymania. W październiku 2026 Katowice miały ok. 35-43 stron. |
+| `build_session() -> requests.Session` | Sesja HTTP z ponawianiem (`urllib3.Retry` przez `HTTPAdapter`): do 3 ponowień z przerwami 2/4/8 s przy timeoucie, błędzie połączenia i odpowiedziach `408`/`429`/`5xx` (przy `429`/`503` respektuje nagłówek `Retry-After`). `403` i `404` nie są ponawiane. Dzięki temu chwilowy timeout nie przerywa całego scrapingu (retry Airflow zaczynałby od strony 1). |
+| `fetch_offers(max_pages=MAX_PAGES, session=None) -> tuple[list[str], int]` | Pobiera kolejne strony wyników przez sesję z `build_session()` (albo podaną w `session`, np. fałszywą w testach; przerwa 5 s między requestami), aż strona nie przyniesie nowych ID albo zostanie osiągnięty `max_pages` (wtedy ostrzeżenie w logu). Przy zatrzymaniu loguje numer strony, liczbę `<article>` i liczbę ID na stronie: po co najmniej `MIN_EXPECTED_PAGES` stronach jako `INFO` (normalny koniec), wcześniej jako `WARNING` (możliwa blokada, captcha albo zmiana HTML; 0 artykułów wskazuje na blokadę lub zmianę strony, powtórzone ID na powtórzoną stronę). Pokryty testami w `tests/test_scraping.py` (fałszywa sesja zamiast sieci). Zwraca krotkę: lista HTML ofert jako `str` (może zawierać duplikaty, które usuwa parsowanie) oraz liczba unikalnych ID. |
 
 ### `apartments/parsing.py`
 
@@ -380,6 +382,8 @@ python3 -m pytest -v       # z nazwą każdego testu
 ```
 
 Testy uruchamiają się automatycznie w **GitHub Actions** (`.github/workflows/tests.yml`) przy każdym pushu i pull requeście, na Pythonie 3.12 (ta sama wersja co w obrazie Airflow). Zależności instalowane są wyłącznie z `requirements-dev.txt`, więc każda biblioteka importowana przez moduły w `dags/apartments/` musi być tam wpisana.
+
+Testy nie łączą się z internetem: `tests/test_scraping.py` podaje do `fetch_offers` fałszywą sesję (`FakeSession`, kolejne strony HTML z listy) i wyłącza `time.sleep` przez `monkeypatch`. Helper `fake_otodom` blokuje też `build_session`, więc test, który zapomni podać sesję, padnie zamiast łączyć się z Otodom.
 
 `pytest.ini` dodaje `dags/` do `sys.path` (tak samo robi Airflow), dlatego w testach importujemy `from apartments.parsing import ...`.
 
