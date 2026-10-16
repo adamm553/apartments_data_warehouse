@@ -1,4 +1,3 @@
-import json
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,14 +11,17 @@ from apartments.parsing import parse_offers
 from apartments.quality import (
     MAX_EXAMPLES,
     check_offer_volume,
-    find_failed_tests,
+    collect_failed_tests,
     format_quality_report,
 )
 from apartments.scraping import fetch_offers
 from apartments.sql_loader import load_sql
 
-DBT_CMD = "cd /opt/airflow/dbt && /opt/dbt_venv/bin/dbt"
-DBT_TARGET_DIR = Path("/opt/airflow/dbt/target")
+DBT_DIR = "/opt/airflow/dbt"
+DBT_BIN = "/opt/dbt_venv/bin/dbt"
+DBT_CMD = f"cd {DBT_DIR} && {DBT_BIN}"
+DBT_TARGET_DIR = Path(DBT_DIR) / "target"
+DBT_STAGING_TARGET_DIR = Path(DBT_DIR) / "target_staging"
 
 logger = logging.getLogger(__name__)
 
@@ -139,10 +141,8 @@ def apartment_scrapper():
         trigger_rule="all_done": raport wykonuje się także wtedy, gdy dbt_test padnie.
         """
         data_uruchomienia = kwargs.get("ds")
-        run_results = json.loads((DBT_TARGET_DIR / "run_results.json").read_text())
-        manifest = json.loads((DBT_TARGET_DIR / "manifest.json").read_text())
+        failed_tests = collect_failed_tests([DBT_STAGING_TARGET_DIR, DBT_TARGET_DIR])
 
-        failed_tests = find_failed_tests(run_results, manifest)
         if not failed_tests:
             logger.info("Wszystkie testy dbt przeszły, brak raportu jakości.")
             return
@@ -163,6 +163,15 @@ def apartment_scrapper():
         send_telegram(format_quality_report(data_uruchomienia, failed_tests, examples))
 
     @task.bash
+    def dbt_test_staging() -> str:
+        return (
+            f"cd {DBT_DIR} && "
+            f"rm -f {DBT_STAGING_TARGET_DIR}/run_results.json {DBT_TARGET_DIR}/run_results.json && "
+            f"{DBT_BIN} test --store-failures --select source:otodom.stg_apartments "
+            f"--target-path {DBT_STAGING_TARGET_DIR}"
+        )
+
+    @task.bash
     def dbt_deps() -> str:
         return DBT_CMD + " deps"
 
@@ -176,7 +185,7 @@ def apartment_scrapper():
 
     @task.bash
     def dbt_test() -> str:
-        return DBT_CMD + " test --store-failures"
+        return DBT_CMD + " test --store-failures --exclude source:otodom.stg_apartments"
 
     raw = extract_data()
     transformed_data = transform_data(raw)
@@ -188,7 +197,7 @@ def apartment_scrapper():
 
     load_task >> sanity >> staging
 
-    staging >> dbt_deps() >> dbt_snapshot() >> dbt_run() >> tests
+    staging >> dbt_deps() >> dbt_test_staging() >> dbt_snapshot() >> dbt_run() >> tests
 
     tests >> report
 

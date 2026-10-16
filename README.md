@@ -17,7 +17,7 @@ apartments_bronze         surowe dane, codzienny snapshot          [load_data]
    │                      sanity check liczby ofert                [sanity_check_bronze]
    ▼
 stg_apartments            oczyszczony snapshot z bieżącego dnia     [create_staging_table]
-   │
+   │                      testy stagingu (zakresy, % NULL) = bramka [dbt_test_staging]
    ▼  ───────────────────────────── dbt ─────────────────────────────
 apartments_silver         historia ofert (SCD2, snapshot dbt)       [dbt_snapshot]
    │
@@ -95,11 +95,12 @@ Kolumny: `bk`, `tytul`, `cena`, `powierzchnia`, `dzielnica`, `pierwsza_data_doda
 | `sanity_check_bronze` | Sanity check liczby ofert: porównuje liczbę ofert w bronze z dnia `ds` ze średnią dzienną z 7 poprzednich dni (`sql/bronze_volume_check.sql` + `quality.check_offer_volume`). Poniżej 50% średniej rzuca `ValueError` i zatrzymuje cały dalszy pipeline (staging i dbt), żeby awaria scrapera nie zamknęła ofert w historii SCD2. Brak historii z 7 dni = check pominięty z ostrzeżeniem. |
 | `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, wywołuje `cleansing.clean_offers(df)` (filtry + konwersja typów) i zapisuje wynik do `stg_apartments`. |
 | `dbt_deps` | `dbt deps`: pobiera paczki dbt (`dbt_utils`) według `package-lock.yml`. |
+| `dbt_test_staging` | `dbt test --store-failures --select source:otodom.stg_apartments --target-path target_staging`: testy stagingu (zakresy, procent `NULL`) **przed** snapshotem. Błąd (`error`) zatrzymuje snapshot, żeby złe dane nie trafiły do historii SCD2. Na początku usuwa stare `run_results.json` z obu katalogów artefaktów, żeby raport jakości nie przeczytał wyników z poprzedniego runu. Artefakty zapisuje do osobnego katalogu `dbt/target_staging/`, bo każda komenda dbt nadpisuje `run_results.json`. |
 | `dbt_snapshot` | `dbt snapshot --vars 'run_date: {{ ds }}'`: aktualizuje historię `apartments_silver`, z datą logiczną runu jako `dbt_valid_from`. |
 | `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`). |
-| `dbt_test` | `dbt test --store-failures`: testy danych (snapshot, gold, zakresy na stagingu). Błędne wiersze trafiają do schematu `public_dbt_test__audit`. |
+| `dbt_test` | `dbt test --store-failures --exclude source:otodom.stg_apartments`: pozostałe testy danych (snapshot, gold); testy stagingu wykonał już `dbt_test_staging`. Błędne wiersze trafiają do schematu `public_dbt_test__audit`. |
 | `send_recommendations` | Po `dbt_test` (przy błędzie testów rekomendacje nie są wysyłane, raport jakości tak): pobiera z modelu `gold_recommended_offers` oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
-| `report_data_quality` | Po `dbt_test` (`trigger_rule="all_done"`, więc także gdy testy padną): czyta `dbt/target/run_results.json` i `manifest.json`, wybiera testy `warn`/`fail`/`error` (`quality.find_failed_tests`), pobiera do 3 błędnych wierszy z tabel `--store-failures` i wysyła na Telegram raport z opisami (`meta.alert` testu) i linkami do ofert (`quality.format_quality_report`). Gdy wszystkie testy przeszły, nic nie wysyła. |
+| `report_data_quality` | Po `dbt_test` (`trigger_rule="all_done"`, więc także gdy testy padną): zbiera wyniki testów z `dbt/target_staging/` i `dbt/target/` (`quality.collect_failed_tests`; katalog bez `run_results.json` pomija z ostrzeżeniem w logu), wybiera testy `warn`/`fail`/`error`, pobiera do 3 błędnych wierszy z tabel `--store-failures` i wysyła na Telegram raport z opisami (`meta.alert` testu) i linkami do ofert (`quality.format_quality_report`). Gdy wszystkie testy przeszły, nic nie wysyła. |
 
 ## DAG `maintenance` (sprzątanie)
 
@@ -185,7 +186,8 @@ Zapytania SQL leżą w osobnych plikach `.sql` (podświetlanie składni, można 
 | Funkcja | Opis |
 |---|---|
 | `check_offer_volume(today, avg_7d, min_ratio=0.5) -> None` | Rzuca `ValueError`, gdy `today < min_ratio * avg_7d` (wynik dokładnie na progu przechodzi). Komunikat zawiera liczbę ofert, średnią i próg, bo trafia do alertu na Telegram. Przy `avg_7d is None` (brak historii) pomija check z ostrzeżeniem. Średnia przychodzi z SQL-a jako `float` (`::float`), bo `numeric` z Postgresa to w Pythonie `Decimal`, którego nie da się mnożyć przez `float`. |
-| `find_failed_tests(run_results, manifest) -> list[dict]` | Łączy artefakty dbt po `unique_id` i zwraca testy o statusie `warn`/`fail`/`error` jako słowniki `description` (z `config.meta.alert`, zapasowo nazwa testu), `status`, `failures`, `relation_name`. Pusta lista, gdy wszystko przeszło. |
+| `find_failed_tests(run_results, manifest) -> list[dict]` | Łączy artefakty dbt po `unique_id` i zwraca testy o statusie `warn`/`fail`/`error` jako słowniki `description` (z `config.meta.alert`, zapasowo nazwa testu), `status`, `failures`, `relation_name`. Wpisy inne niż testy (np. modele po błędzie `dbt run`, `unique_id` bez prefiksu `test.`) pomija: ich awarię zgłasza alert taska, a przykładowe wiersze można pobrać tylko z tabel testów. Pusta lista, gdy wszystko przeszło. |
+| `collect_failed_tests(target_dirs) -> list[dict]` | Dla każdego katalogu artefaktów dbt (`--target-path`) wczytuje `run_results.json` i `manifest.json` i woła `find_failed_tests`; łączy wyniki w kolejności katalogów (najpierw staging). Katalog bez `run_results.json` pomija z `WARNING` w logu, ze ścieżką, żeby brak plików (np. dbt padł przed zapisem, zła ścieżka) nie wyglądał jak „wszystkie testy przeszły”. |
 | `format_quality_report(ds, problems, examples, max_examples=MAX_EXAMPLES) -> str` | Składa wiadomość: nagłówek z datą i liczbą problemów, dla każdego problemu opis, status i liczba wierszy oraz najwyżej `max_examples` linków do ofert (tylko wiersze z `bk`). Przycina do `MAX_TELEGRAM_LENGTH` (4096, limit Telegrama) i kończy znakiem `…`, jeśli ucięto. |
 ### `apartments/notifications.py`
 
@@ -238,7 +240,7 @@ Przykładowe DAG-i Airflow są wyłączone (`AIRFLOW__CORE__LOAD_EXAMPLES: 'fals
 
 ## dbt
 
-Warstwy silver i gold oraz testy danych są w projekcie dbt w katalogu `dbt/` (dbt Core z adapterem `dbt-postgres`, baza Neon). W Airflow dbt uruchamiają taski `dbt_deps`, `dbt_snapshot`, `dbt_run` i `dbt_test`.
+Warstwy silver i gold oraz testy danych są w projekcie dbt w katalogu `dbt/` (dbt Core z adapterem `dbt-postgres`, baza Neon). W Airflow dbt uruchamiają taski `dbt_deps`, `dbt_test_staging`, `dbt_snapshot`, `dbt_run` i `dbt_test`.
 
 ### Obraz Dockera (dbt w kontenerach Airflow)
 
@@ -363,6 +365,9 @@ Uruchomienie: `dbt test` (w katalogu `dbt/`). Testy sprawdzają dane w bazie, a 
 | `tests/assert_bk_unique_current_versions.sql` | singular (własne zapytanie, zwraca błędne wiersze) | to samo co powyżej; przykład testu singular |
 | `dbt_utils.accepted_range` na `stg_apartments` (`cena`, `powierzchnia`, `pokoje`) | generic z paczki `dbt_utils`, na **źródle** | zakresy: cena 100 tys.–10 mln zł, powierzchnia 10–250 m², pokoje 1–10. `warn_if: ">0"` (nietypowe oferty, np. udziały, tylko ostrzegają), `error_if: ">20"` (masowe przekroczenie = prawdopodobny błąd parsowania, blokuje). `NULL` przechodzi test (brak wartości to osobny problem) |
 | `dbt_utils.accepted_range` na `stg_apartments.piętro` | generic, na źródle | -1–10, `severity: error` bez progu: wartość spoza zakresu może wynikać tylko z błędu w `clean_floor` |
+| `null_percent_below` na `stg_apartments` (`cena` < 5%, `powierzchnia` < 2%, `pokoje` < 2%) | własny generic (`tests/generic/null_percent_below.sql`), na źródle | odsetek `NULL` w kolumnie; pojedyncze braki są normalne (np. „zapytaj o cenę”, ok. 1,7% ofert), skok powyżej progu oznacza zmianę strony lub błąd parsera. Przekroczenie = `error`, który zatrzymuje snapshot |
+
+Testy na źródle `stg_apartments` uruchamia task `dbt_test_staging` (przed snapshotem, artefakty w `dbt/target_staging/`), pozostałe task `dbt_test` (artefakty w `dbt/target/`). Lokalnie: `dbt test --select source:otodom.stg_apartments` i `dbt test --exclude source:otodom.stg_apartments`.
 
 ## Testy
 
