@@ -3,6 +3,8 @@ import time
 
 import requests
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util import Retry
 
 from .parsing import get_apartment_ids
 
@@ -17,15 +19,34 @@ MIN_EXPECTED_PAGES = 10  # stan na 16.10: norma to około 35-43 strony.
 logger = logging.getLogger(__name__)
 
 
-def fetch_offers(max_pages: int = MAX_PAGES) -> tuple[list[str], int]:
+def build_session() -> requests.Session:
+    """Sesja HTTP, która sama ponawia nieudane żądania (do 3 razy, przerwy 2/4/8 s).
+
+    Ponawia timeouty, błędy połączenia i odpowiedzi 429/5xx/408, bo to zwykle chwilowe
+    problemy serwera. Nie ponawia 403/404: blokada albo brak strony się nie naprawią,
+    a kolejne próby tylko obciążają serwis.
+    """
+    session = requests.Session()
+    retries = Retry(
+        total=3, backoff_factor=2, status_forcelist=[429, 500, 502, 503, 504, 408]
+    )
+    session.mount("https://", HTTPAdapter(max_retries=retries))
+    return session
+
+
+def fetch_offers(
+    max_pages: int = MAX_PAGES, session: requests.Session | None = None
+) -> tuple[list[str], int]:
     logger.info("Start")
+    if session is None:
+        session = build_session()
     lista_mieszkan = []
     page = 1
     seen_ids = set()
     while page <= max_pages:
         time.sleep(5)
         url = f"{BASE_URL}slaskie/katowice/katowice/katowice?limit=72&page={page}"
-        result = requests.get(url, headers=HEADERS, timeout=10)
+        result = session.get(url, headers=HEADERS, timeout=10)
         result.raise_for_status()
         doc = BeautifulSoup(result.content, "html.parser")
         oferty = doc.find_all("article")
