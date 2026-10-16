@@ -1,9 +1,12 @@
 import pytest
+from pathlib import Path
+import json
 from apartments.quality import (
     MAX_TELEGRAM_LENGTH,
     check_offer_volume,
     find_failed_tests,
     format_quality_report,
+    collect_failed_tests,
 )
 
 RUN_RESULTS = {
@@ -197,3 +200,13 @@ def test_format_quality_report_over_threshold():
     # Assert
     assert len(result) <= MAX_TELEGRAM_LENGTH
     assert result.endswith("…")
+
+
+def write_artifacts(target_dir: Path, run_results: dict, manifest: dict) -> None:
+    target_dir.mkdir()
+    (target_dir / "run_results.json").write_text(json.dumps(run_results))
+    (target_dir / "manifest.json").write_text(json.dumps(manifest))
+
+
+def test_collect_failed_tests_merges_both_dirs(tmp_path):
+    """..."""

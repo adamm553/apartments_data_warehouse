@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -116,3 +117,7 @@ def format_quality_report(
     if len(message) > MAX_TELEGRAM_LENGTH:
         message = message[: MAX_TELEGRAM_LENGTH - 1] + "…"
     return message
+
+
+def collect_failed_tests(target_dirs: list[Path]) -> list[dict]:
+    """..."""
