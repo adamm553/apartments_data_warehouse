@@ -29,6 +29,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check dags tests
       - run: ruff format --check dags tests
+      - run: python -m mypy
 
   dag-import:
     needs: [pytest, lint]

@@ -2,7 +2,7 @@ import logging
 import time
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
@@ -40,9 +40,9 @@ def fetch_offers(
     logger.info("Start")
     if session is None:
         session = build_session()
-    lista_mieszkan = []
+    lista_mieszkan: list[Tag] = []
     page = 1
-    seen_ids = set()
+    seen_ids: set[str] = set()
     while page <= max_pages:
         time.sleep(5)
         url = f"{BASE_URL}slaskie/katowice/katowice/katowice?limit=72&page={page}"
