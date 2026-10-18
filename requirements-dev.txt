@@ -2,7 +2,8 @@
 pytest
 requests
 beautifulsoup4
-pandas
+pandas==2.1.4 # wersja zainstalowana w konterze
 ruff==0.16.10
 mypy==2.4.0
-pandas-stubs==3.0.5.260914
+pandas-stubs==2.1.4.231227 # wersja zainstalowana w konterze
+numpy==1.26.4 # wersja zainstalowana w konterze
