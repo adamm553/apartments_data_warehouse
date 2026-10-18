@@ -6,7 +6,7 @@ from bs4 import BeautifulSoup, Tag
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
-from .parsing import get_apartment_ids
+from .parsing import get_apartment_ids, get_total_pages
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -14,7 +14,10 @@ HEADERS = {
 }
 MAX_PAGES = 150
 BASE_URL = "https://www.otodom.pl/pl/wyniki/sprzedaz/mieszkanie/"
-MIN_EXPECTED_PAGES = 10  # stan na 16.10: norma to około 35-43 strony.
+PAGE_PAUSE = 5  # Sekundy przerwy przed każdym żądaniem, żeby nie obciążyć strony
+MIN_ARTICLES_PER_PAGE = 20  # Normalnie na stronie jest około 60-70 wartości
+THIN_PAGE_RETRIES = 2  # łączna liczba prób wyniesie 3
+THIN_PAGE_PAUSE = 30  # Przy chudej stronie trzeba zwiększyć czas oczekiwania
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +37,15 @@ def build_session() -> requests.Session:
     return session
 
 
+def fetch_page(session: requests.Session, page: int) -> str:
+    """Pobiera jedną stronę wyników wyszukiwania i zwraca jej HTML."""
+    time.sleep(PAGE_PAUSE)
+    url = f"{BASE_URL}slaskie/katowice/katowice/katowice?limit=72&page={page}"
+    result = session.get(url, headers=HEADERS, timeout=10)
+    result.raise_for_status()
+    return result.text
+
+
 def fetch_offers(
     max_pages: int = MAX_PAGES, session: requests.Session | None = None
 ) -> tuple[list[str], int]:
@@ -41,37 +53,39 @@ def fetch_offers(
     if session is None:
         session = build_session()
     lista_mieszkan: list[Tag] = []
-    page = 1
     seen_ids: set[str] = set()
-    while page <= max_pages:
-        time.sleep(5)
-        url = f"{BASE_URL}slaskie/katowice/katowice/katowice?limit=72&page={page}"
-        result = session.get(url, headers=HEADERS, timeout=10)
-        result.raise_for_status()
-        doc = BeautifulSoup(result.content, "html.parser")
-        oferty = doc.find_all("article")
-        id_strony = get_apartment_ids(oferty)
 
-        nowe_id = id_strony - seen_ids
-        if not nowe_id:
-            if page > MIN_EXPECTED_PAGES:
-                logger.info(
-                    f"Na stronie {page} znaleziono {len(oferty)} artykułów i {len(id_strony)} ID ofert."
-                )
-            else:
-                logger.warning(
-                    f"Możliwa awaria strony!!! Scraping zatrzymał się na stronie {page}."
-                    f"{len(oferty)} artykułów i {len(id_strony)} ID ofert."
-                )
-            break
-        logger.info(f"Strona {page}: {len(nowe_id)} nowych ofert.")
-        lista_mieszkan.extend(oferty)
-        seen_ids.update(id_strony)
-        page += 1
-    else:
+    first_html = fetch_page(session, 1)
+    total_pages = get_total_pages(first_html)
+    if total_pages > max_pages:
         logger.warning(
-            f"Osiągnięto limit max_pages={max_pages}, nie wszystkie strony mogły zostać pobrane."
+            f"Otodom podaje {total_pages} stron, pobieram tylko {max_pages}."
         )
+        total_pages = max_pages
 
-    logger.info(f"Znaleziono {len(lista_mieszkan)} ofert.")
+    for page in range(1, total_pages + 1):
+        html = first_html if page == 1 else fetch_page(session, page)
+        oferty = BeautifulSoup(html, "html.parser").find_all("article")
+
+        retries_left = THIN_PAGE_RETRIES
+        while page < total_pages and len(oferty) < MIN_ARTICLES_PER_PAGE:
+            if retries_left == 0:
+                raise ValueError(
+                    f"Strona nadal chuda po {THIN_PAGE_RETRIES + 1} próbach "
+                    f"(numer strony {page}/{total_pages}, {len(oferty)} artykułów). "
+                    "Możliwa blokada lub zmiana strony Otodom."
+                )
+            logger.warning(
+                f"Chuda strona {page}/{total_pages}: {len(oferty)} artykułów, ponawiam."
+            )
+            time.sleep(THIN_PAGE_PAUSE)
+            html = fetch_page(session, page)
+            oferty = BeautifulSoup(html, "html.parser").find_all("article")
+            retries_left -= 1
+
+        lista_mieszkan.extend(oferty)
+        seen_ids.update(get_apartment_ids(oferty))
+        logger.info(f"Strona {page}/{total_pages}: {len(oferty)} artykułów.")
+
+    logger.info(f"Pobrano {len(seen_ids)} unikalnych ofert z {total_pages} stron.")
     return [str(x) for x in lista_mieszkan], len(seen_ids)
