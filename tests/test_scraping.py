@@ -1,5 +1,4 @@
-import logging
-
+import pytest
 from apartments import scraping
 from apartments.scraping import build_session, fetch_offers
 
@@ -8,6 +7,7 @@ class FakeResponse:
     """Udaje odpowiedź HTTP: ma tylko to, czego używa `fetch_offers`."""
 
     def __init__(self, html: str):
+        self.text = html
         self.content = html.encode()
 
     def raise_for_status(self) -> None:
@@ -44,35 +44,16 @@ def offer_article(offer_id: str) -> str:
     return f'<article><a href="/pl/oferta/mieszkanie-ID{offer_id}">x</a></article>'
 
 
-def test_fetch_offers_warns_on_early_stop(monkeypatch, caplog):
-    """Pusta strona już na początku (np. blokada) kończy scraping ostrzeżeniem z liczbami."""
-    # Arrange
-    session = fake_otodom(monkeypatch, ["<html></html>"])
-
-    # Act
-    htmls, offer_count = fetch_offers(session=session)
-
-    # Assert
-    assert htmls == []
-    assert offer_count == 0
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert len(warnings) == 1
-    assert "0 artykułów" in warnings[0]
-
-
-def test_fetch_offers_normal_end_logs_info(monkeypatch, caplog):
-    """Powtórzona strona po wystarczającej liczbie stron to normalny koniec wyników: bez ostzezenia."""
-    # Arrange
-    session = fake_otodom(monkeypatch, [offer_article("4abc"), offer_article("4abc")])
-    monkeypatch.setattr(scraping, "MIN_EXPECTED_PAGES", 1)
-
-    # Act
-    _, offer_count = fetch_offers(session=session)
-
-    # Assert
-    assert offer_count == 1
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert warnings == []
+def results_page(offer_ids: list[str], total_pages: int) -> str:
+    """Strona wyników jak z Otodom: `__NEXT_DATA__` z liczbą stron + <article> na każdą ofertę."""
+    next_data = (
+        '<script id="__NEXT_DATA__" type="application/json">'
+        '{"props": {"pageProps": {"data": {"searchAds": {"pagination": '
+        f'{{"totalPages": {total_pages}}}'
+        "}}}}}</script>"
+    )
+    articles = "".join(offer_article(offer_id) for offer_id in offer_ids)
+    return f"<html><body>{next_data}{articles}</body></html>"
 
 
 def test_build_session_retries_config():
@@ -87,3 +68,60 @@ def test_build_session_retries_config():
     assert backoff_factor == 2
     assert 429 in status_forcelist
     assert 403 not in status_forcelist
+
+
+def test_fetch_offers_fetches_all_pages(monkeypatch):
+    """Scrapper pobiera dokładnie tyle stron, ile podaje `totalPages` z pierwszej strony."""
+    # Arrange
+    monkeypatch.setattr(scraping, "MIN_ARTICLES_PER_PAGE", 1)
+    session = fake_otodom(
+        monkeypatch,
+        [
+            results_page(["a1", "a2"], total_pages=3),
+            results_page(["b1", "b2"], total_pages=3),
+            results_page(["c1"], total_pages=3),
+        ],
+    )
+
+    # Act
+    htmls, offer_count = fetch_offers(session=session)
+
+    # Assert
+    assert offer_count == 5
+    assert len(htmls) == 5
+
+
+def test_fetch_offers_retries_thin_page(monkeypatch):
+    """Chuda strona (nie ostatnia) jest pobierana ponownie; pełna odpowiedź przy ponowieniu wystarcza."""
+    # Arrange
+    monkeypatch.setattr(scraping, "MIN_ARTICLES_PER_PAGE", 2)
+    session = fake_otodom(
+        monkeypatch,
+        [
+            results_page(["a1", "a2"], total_pages=3),
+            results_page(["b1"], total_pages=3),
+            results_page(["b1", "b2"], total_pages=3),
+            results_page(["c1"], total_pages=3),
+        ],
+    )
+
+    # Act
+    _, offer_count = fetch_offers(session=session)
+
+    # Assert
+    assert offer_count == 5
+
+
+def test_fetch_offers_raises_when_page_stays_thin(monkeypatch):
+    """Chuda strona także po wszystkich ponowieniach przerywa scraping, zamiast pominąć oferty."""
+    # Arrange
+    monkeypatch.setattr(scraping, "MIN_ARTICLES_PER_PAGE", 2)
+    monkeypatch.setattr(scraping, "THIN_PAGE_RETRIES", 2)
+    thin = results_page(["x1"], total_pages=3)
+    session = fake_otodom(
+        monkeypatch, [results_page(["a1", "a2"], total_pages=3)] + [thin] * 3
+    )
+
+    # Act & Assert
+    with pytest.raises(ValueError, match="numer strony"):
+        fetch_offers(session=session)

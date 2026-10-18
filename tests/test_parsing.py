@@ -2,6 +2,7 @@ import pytest
 from apartments.parsing import (
     get_apartment_id,
     get_apartment_ids,
+    get_total_pages,
     parse_offer,
     parse_offers,
 )
@@ -164,3 +165,29 @@ def test_parse_offers_skips_duplicates_and_invalid():
     # Assert
     ids = [offer["ID"] for offer in result]
     assert ids == ["4DjOC", "9xyz"]
+
+
+def test_get_total_pages_reads_pagination():
+    # Arrange
+    next_data_html = (
+        "<html><body>"
+        '<script id="__NEXT_DATA__" type="application/json">'
+        '{"props": {"pageProps": {"data": {"searchAds": {"pagination": {"totalPages": 78}}}}}}'
+        "</script>"
+        "</body></html>"
+    )
+
+    # Act
+    result = get_total_pages(next_data_html)
+
+    # Assert
+    assert result == 78
+
+
+def test_get_total_pages_raises_value_error():
+    # Arrange
+    empty_data_html = "<html><body></body></html>"
+
+    # Act & Assert
+    with pytest.raises(ValueError):
+        get_total_pages(empty_data_html)
