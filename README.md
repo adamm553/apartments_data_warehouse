@@ -144,18 +144,20 @@ cd dags && python3 -c "from apartments.scraping import fetch_offers; html, n = f
 | Element | Opis |
 |---|---|
 | `HEADERS`, `MAX_PAGES`, `BASE_URL` | Stałe: nagłówki HTTP (User-Agent przeglądarki), limit stron (150), bazowy URL wyników Otodom. |
-| `MIN_EXPECTED_PAGES` | Próg (10 stron) odróżniający normalny koniec wyników od podejrzanego zatrzymania. W październiku 2026 Katowice miały ok. 35-43 stron. |
+| `PAGE_PAUSE`, `MIN_ARTICLES_PER_PAGE`, `THIN_PAGE_RETRIES`, `THIN_PAGE_PAUSE` | Przerwa przed każdym żądaniem (5 s); próg „chudej” strony (20 artykułów; normalnie 46-62, uszkodzona odpowiedź miała 1); liczba ponowień chudej strony (2, czyli do 3 prób) i dodatkowa przerwa przed ponowieniem (30 s). |
+| `fetch_page(session, page) -> str` | Jedno żądanie: przerwa `PAGE_PAUSE`, GET strony wyników, `raise_for_status()`, zwraca HTML. Ponawianie przy timeoutach i 429/5xx zapewnia sesja z `build_session()`. |
 | `build_session() -> requests.Session` | Sesja HTTP z ponawianiem (`urllib3.Retry` przez `HTTPAdapter`): do 3 ponowień z przerwami 2/4/8 s przy timeoucie, błędzie połączenia i odpowiedziach `408`/`429`/`5xx` (przy `429`/`503` respektuje nagłówek `Retry-After`). `403` i `404` nie są ponawiane. Dzięki temu chwilowy timeout nie przerywa całego scrapingu (retry Airflow zaczynałby od strony 1). |
-| `fetch_offers(max_pages=MAX_PAGES, session=None) -> tuple[list[str], int]` | Pobiera kolejne strony wyników przez sesję z `build_session()` (albo podaną w `session`, np. fałszywą w testach; przerwa 5 s między requestami), aż strona nie przyniesie nowych ID albo zostanie osiągnięty `max_pages` (wtedy ostrzeżenie w logu). Przy zatrzymaniu loguje numer strony, liczbę `<article>` i liczbę ID na stronie: po co najmniej `MIN_EXPECTED_PAGES` stronach jako `INFO` (normalny koniec), wcześniej jako `WARNING` (możliwa blokada, captcha albo zmiana HTML; 0 artykułów wskazuje na blokadę lub zmianę strony, powtórzone ID na powtórzoną stronę). Pokryty testami w `tests/test_scraping.py` (fałszywa sesja zamiast sieci). Zwraca krotkę: lista HTML ofert jako `str` (może zawierać duplikaty, które usuwa parsowanie) oraz liczba unikalnych ID. |
+| `fetch_offers(max_pages=MAX_PAGES, session=None) -> tuple[list[str], int]` | Pobiera stronę 1, odczytuje z niej liczbę stron (`parsing.get_total_pages`, JSON `__NEXT_DATA__`) i pobiera strony `1..totalPages` (najwyżej `max_pages`, z ostrzeżeniem przy przycięciu). Sesja z `build_session()` albo podana w `session` (np. fałszywa w testach). Strona inna niż ostatnia z mniej niż `MIN_ARTICLES_PER_PAGE` artykułami jest ponawiana (`WARNING` w logu); jeśli po `THIN_PAGE_RETRIES` ponowieniach nadal jest chuda, rzuca `ValueError` z numerem strony: lepiej nie mieć snapshotu z danego dnia niż snapshot bez części ofert, które SCD2 uznałby za zdjęte z rynku. Zastąpiło to heurystykę „strona bez nowych ID = koniec wyników”, która zatrzymywała się po ok. 35-43 z 78 stron. Zwraca krotkę: lista HTML ofert jako `str` (może zawierać duplikaty, które usuwa parsowanie) oraz liczba unikalnych ID. Pokryty testami w `tests/test_scraping.py` (fałszywa sesja zamiast sieci). |
 
 ### `apartments/parsing.py`
 
-Używany przez `scraping.py` (wykrywanie końca stronicowania po ID ofert) i przez task `transform_data`. Nie importuje Airflow; pokryty testami w `tests/test_parsing.py`.
+Używany przez `scraping.py` (liczba stron z `__NEXT_DATA__`, ID ofert na stronie) i przez task `transform_data`. Nie importuje Airflow; pokryty testami w `tests/test_parsing.py`.
 
 | Funkcja | Opis |
 |---|---|
 | `get_apartment_id(article) -> str \| None` | Przyjmuje jeden element `<article>` i zwraca ID oferty z linku (`...-ID<id>`) albo `None`, gdy artykuł nie ma linku, link nie zawiera `-ID` albo ID po `-ID` jest puste. Jedyne miejsce w kodzie z logiką wyciągania ID. |
 | `get_apartment_ids(articles)` | Przyjmuje listę elementów `<article>` (BeautifulSoup) i zwraca zbiór ID ofert wyciągniętych z linków (`...-ID<id>`). Oferty bez linku lub bez ID są pomijane. |
+| `get_total_pages(html) -> int` | Zwraca liczbę stron wyników z JSON-a `__NEXT_DATA__` (`props.pageProps.data.searchAds.pagination.totalPages`), osadzonego przez Otodom w HTML-u strony wyszukiwania. Rzuca `ValueError`, gdy tagu nie ma (prawdopodobna zmiana struktury strony). |
 | `parse_offer(html, ds) -> dict \| None` | Parsuje HTML jednej oferty do słownika z kluczami `ID, Tytuł, Cena, Pokoje, Powierzchnia, Ulica, Dzielnica, Miasto, Piętro, Data dodania` (`Data dodania` = `ds`). Wartości to surowy tekst z HTML-a. Zwraca `None`, gdy oferta nie ma ID albo adres ma mniej niż 3 części. Brakujące pola: `Cena`/`Pokoje`/`Powierzchnia`/`Tytuł` → `None`, `Ulica` → `None` (adres z 3 częściami), `Piętro` → `"Brak danych"` (rozpoznaje też „parter”, bez względu na wielkość liter). |
 | `parse_offers(htmls, ds) -> list[dict]` | Wywołuje `parse_offer` dla każdego HTML-a, pomija odrzucone oferty i duplikaty ID (loguje ID duplikatu). Zachowuje kolejność wejścia. Dla pustej listy zwraca `[]`. |
 
@@ -405,8 +407,8 @@ Raporty liczące średnie (np. cena za m² per dzielnica) powinny te przypadki o
 
 ## Znane ograniczenia i plany
 
-- Otodom deklaruje 72 oferty na stronę, a HTML zawiera ok. 51. Do zbadania, czy snapshot jest kompletny (ma to wpływ na wykrywanie „zniknięć” w SCD2).
-- Lista ofert w HTML przechodzi przez XCom (kilka MB). Planowane: parsowanie danych z JSON-a `__NEXT_DATA__` zamiast HTML-a.
+- Do 18.10.2026 scraper kończył na pierwszej stronie bez nowych ID, czyli po ok. 35-43 z 78 stron (Otodom podaje ok. 5600 ogłoszeń w Katowicach, scraper pobierał ok. 2000). Historia SCD2 sprzed tej daty jest więc niepełna: oferty, których danego dnia nie pobrano, mogły zostać zamknięte i ponownie otwarte. Pierwszy run z pełną paginacją pokaże w `gold_new_offers_by_district` i w rekomendacjach sztuczny skok „nowych” ofert (oferty wiszące wcześniej, ale nigdy niepobrane).
+- Lista ofert w HTML przechodzi przez XCom: ok. 18 kB na ofertę, czyli ok. 35 MB na run przy 2000 ofert i ok. 85-100 MB przy pełnej paginacji. Planowane: parsowanie ofert z JSON-a `__NEXT_DATA__` (pola liczbowe, bez HTML-a).
 - Kilka runów z tym samym `ds`: jeśli oferta zmieni się między nimi, snapshot tworzy wersję o zerowej długości (`dbt_valid_from = dbt_valid_to`), niewidoczną w zapytaniach o stan na dany dzień. Taka wersja ma ten sam `dbt_scd_id` co następna, więc przy kolejnej zmianie oferty dbt zaktualizuje `dbt_valid_to` w obu wierszach. Unikać wielokrotnych runów tego samego dnia; ewentualne wersje zerowe można usunąć jak w migracji 002.
 - `apartments_silver_legacy` i kopie `*_backup_*` do usunięcia po okresie stabilnego działania dbt.
 - `load_data` wstawia `tuple(oferta.values())`, czyli zależy od **kolejności kluczy** w słowniku z `parse_offer` (musi odpowiadać kolejności kolumn w `INSERT`). Testy tego nie wychwycą, bo `==` na słownikach ignoruje kolejność. Planowane: odwoływanie się do kluczy po nazwie.
@@ -431,7 +433,8 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 - [ ] `load_data`: wstawianie po nazwach kluczy zamiast kolejności.
 - [ ] Wspólna stała dla `"Brak danych"`.
 - [ ] `clean_street`: prefiksy `al.`, `pl.`, `os.`.
-- [ ] Parsowanie z JSON-a `__NEXT_DATA__` zamiast HTML-a (mniej danych w XCom, wyjaśnienie 51 vs 72 ofert na stronę).
+- [x] Paginacja z JSON-a `__NEXT_DATA__` (`totalPages`) zamiast heurystyki „brak nowych ID”; ponawianie chudych stron.
+- [ ] Parsowanie ofert z JSON-a `__NEXT_DATA__` zamiast HTML-a (XCom z ok. 100 MB do ułamka; **priorytet** po obserwacji pierwszych pełnych runów).
 - [ ] Usunięcie `apartments_silver_legacy` i kopii `*_backup_*` (po ok. miesiącu stabilnego dbt, połowa listopada 2026).
 
 **Etap 3: widoczny efekt**
