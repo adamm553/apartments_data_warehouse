@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from apartments import scraping
 from apartments.scraping import build_session, fetch_offers
@@ -44,14 +46,22 @@ def offer_article(offer_id: str) -> str:
     return f'<article><a href="/pl/oferta/mieszkanie-ID{offer_id}">x</a></article>'
 
 
-def results_page(offer_ids: list[str], total_pages: int) -> str:
-    """Strona wyników jak z Otodom: `__NEXT_DATA__` z liczbą stron + <article> na każdą ofertę."""
-    next_data = (
-        '<script id="__NEXT_DATA__" type="application/json">'
-        '{"props": {"pageProps": {"data": {"searchAds": {"pagination": '
-        f'{{"totalPages": {total_pages}}}'
-        "}}}}}</script>"
-    )
+def results_page(
+    offer_ids: list[str], total_pages: int, json_items: int | None = None
+) -> str:
+    """Strona wyników jak z Otodom: `__NEXT_DATA__` (liczba stron + ogłoszenia) i <article> na każdą ofertę.
+
+    `json_items` to liczba ogłoszeń w JSON-ie; domyślnie tyle, ile `offer_ids`. Inna wartość
+    symuluje stronę, na której HTML i JSON się różnią (np. 1 <article>, ale 72 ogłoszenia w JSON-ie).
+    """
+    if json_items is None:
+        json_items = len(offer_ids)
+    search_ads = {
+        "pagination": {"totalPages": total_pages},
+        "items": [{"slug": f"oferta-ID{i}"} for i in range(json_items)],
+    }
+    data = {"props": {"pageProps": {"data": {"searchAds": search_ads}}}}
+    next_data = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script>'
     articles = "".join(offer_article(offer_id) for offer_id in offer_ids)
     return f"<html><body>{next_data}{articles}</body></html>"
 

@@ -162,7 +162,7 @@ def get_total_pages(html: str) -> int:
     data = _load_next_data(html)
     if data is None:
         raise ValueError(
-            "W pliku HTML brakuje liczby stron (tag __NEXT_DATA__)."
+            "W pliku HTML brakuje liczby stron (tag __NEXT_DATA__). "
             "Prawdopodobna zmiana kodu strony Otodom."
         )
 
