@@ -6,7 +6,7 @@ from bs4 import BeautifulSoup, Tag
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
-from .parsing import get_apartment_ids, get_total_pages
+from .parsing import count_listing_items, get_apartment_ids, get_total_pages
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -75,8 +75,10 @@ def fetch_offers(
                     f"(numer strony {page}/{total_pages}, {len(oferty)} artykułów). "
                     "Możliwa blokada lub zmiana strony Otodom."
                 )
+            json_items = count_listing_items(html)
             logger.warning(
-                f"Chuda strona {page}/{total_pages}: {len(oferty)} artykułów, ponawiam."
+                f"Chuda strona {page}/{total_pages}: {len(oferty)} artykułów w HTML, "
+                f"ogłoszeń w __NEXT_DATA__: {json_items if json_items is not None else 'brak JSON-a'}, ponawiam."
             )
             time.sleep(THIN_PAGE_PAUSE)
             html = fetch_page(session, page)

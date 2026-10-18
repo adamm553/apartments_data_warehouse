@@ -135,3 +135,24 @@ def test_fetch_offers_raises_when_page_stays_thin(monkeypatch):
     # Act & Assert
     with pytest.raises(ValueError, match="numer strony"):
         fetch_offers(session=session)
+
+
+def test_fetch_offers_thin_page_waning_shows_json_items(monkeypatch, caplog):
+    """Warning chudej strony podaje też liczbę ogłoszeń w __NEXT_DATA__ (diagnoza: HTML vs JSON)."""
+    # Arrange
+    monkeypatch.setattr(scraping, "MIN_ARTICLES_PER_PAGE", 2)
+    session = fake_otodom(
+        monkeypatch,
+        [
+            results_page(["a1", "a2"], total_pages=3),
+            results_page(["b1"], total_pages=3, json_items=72),
+            results_page(["b1", "b2"], total_pages=3),
+            results_page(["c1"], total_pages=3),
+        ],
+    )
+
+    # Act
+    fetch_offers(session=session)
+
+    # Assert
+    assert "ogłoszeń w __NEXT_DATA__: 72" in caplog.text
