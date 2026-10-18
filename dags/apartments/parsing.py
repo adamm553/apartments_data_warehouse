@@ -5,6 +5,34 @@ from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 
+FLOOR_MAPING = {
+    "GROUND": 0,
+    "FIRST": 1,
+    "SECOND": 2,
+    "THIRD": 3,
+    "FOURTH": 4,
+    "FIFTH": 5,
+    "SIXTH": 6,
+    "SEVENTH": 7,
+    "EIGHTH": 8,
+    "NINTH": 9,
+    "TENTH": 10,
+    "ABOVE_TENTH": 10,
+}
+
+ROOM_MAPING = {
+    "ONE": 1,
+    "TWO": 2,
+    "THREE": 3,
+    "FOUR": 4,
+    "FIVE": 5,
+    "SIX": 6,
+    "SEVEN": 7,
+    "EIGHT": 8,
+    "NINE": 9,
+    "TEN": 10,
+}
+
 
 def get_apartment_id(article) -> str | None:
     link_tag = article.find("a")
@@ -111,6 +139,14 @@ def parse_offers(htmls: list[str], ds: str) -> list[dict]:
     return offers
 
 
+def _load_next_data(html: str) -> dict | None:
+    """Zwraca sparsowany JSON `__NEXT_DATA__` albo None, gdy strona go nie ma"""
+    script_tag = BeautifulSoup(html, "html.parser").find("script", id="__NEXT_DATA__")
+    if not script_tag:
+        return None
+    return json.loads(script_tag.get_text())
+
+
 def get_total_pages(html: str) -> int:
     """Zwraca liczbę stron wyników z JSON-a `__NEXT_DATA__` strony wyszukiwania Otodom.
 
@@ -123,13 +159,21 @@ def get_total_pages(html: str) -> int:
             struktury strony). Scraping ma się wtedy zatrzymać, zamiast pobrać
             niepełne dane.
     """
-    soup = BeautifulSoup(html, "html.parser")
-    script_tag = soup.find("script", id="__NEXT_DATA__")
-    if not script_tag:
+    data = _load_next_data(html)
+    if data is None:
         raise ValueError(
-            "W pliku HTML brakuje liczby stron (tag __NEXT_DATA__). Prawdopobna zmiana kodu strony otodom."
+            "W pliku HTML brakuje liczby stron (tag __NEXT_DATA__)."
+            "Prawdopodobna zmiana kodu strony Otodom."
         )
-    text = script_tag.get_text()
-    data = json.loads(text)
 
     return data["props"]["pageProps"]["data"]["searchAds"]["pagination"]["totalPages"]
+
+
+def count_listing_items(html: str) -> int | None:
+    """Liczba ogłoszeń w `__NEXT_DATA__`; None, gdy strona nie ma tego JSON-a"""
+
+    data = _load_next_data(html)
+    if data is None:
+        return None
+
+    return len(data["props"]["pageProps"]["data"]["searchAds"]["items"])
