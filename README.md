@@ -4,6 +4,8 @@
 
 Pipeline ETL, który codziennie pobiera ogłoszenia sprzedaży mieszkań w Katowicach z serwisu Otodom, czyści je i przechowuje z pełną historią zmian. Projekt zbudowany w Apache Airflow (ekstrakcja, parsowanie i czyszczenie w Pythonie) i dbt (historia SCD2 i warstwa gold) w architekturze medalionowej (bronze → silver → gold).
 
+> **Uwaga o scrapingu.** Projekt ma charakter edukacyjny. Scraper pobiera wyniki wyszukiwania raz na dobę, z 5-sekundową przerwą między stronami i ograniczoną liczbą ponowień przy błędach, żeby nie obciążać serwisu. Zebrane dane służą wyłącznie do nauki i nie są publikowane ani udostępniane. Przed uruchomieniem sprawdź regulamin Otodom; korzystasz z kodu na własną odpowiedzialność.
+
 ## Architektura
 
 ```
@@ -227,6 +229,7 @@ Filtry wierszy (stosowane do surowego tekstu, **przed** czyszczeniem wartości):
    ```
    - `AIRFLOW_UID`: wynik komendy `id -u`
    - `AIRFLOW_FERNET_KEY`: klucz szyfrujący sekrety Airflow (instrukcja generowania w `.env.example`). **Zachowaj kopię klucza.** Bez niego Airflow nie odszyfruje zapisanych haseł.
+   - `NEON_HOST`, `NEON_USER`, `NEON_PASSWORD`, `NEON_DB`: dane połączenia z bazą Neon (panel Neon → Connection details), używane przez dbt w kontenerze.
 2. Uruchom Airflow:
    ```bash
    docker compose up -d
@@ -237,6 +240,8 @@ Filtry wierszy (stosowane do surowego tekstu, **przed** czyszczeniem wartości):
 4. Włącz DAG `apartment_scrapper`.
 
 Tabele i widoki tworzą się automatycznie przy pierwszym uruchomieniu.
+
+**Konfiguracja jest przeznaczona wyłącznie do uruchomienia lokalnego.** `docker-compose.yaml` używa domyślnych haseł z oficjalnego pliku Airflow (`airflow`/`airflow` dla lokalnej bazy metadanych i konta administratora UI). Przed wystawieniem Airflow na serwer dostępny z sieci zmień je (zmienne `_AIRFLOW_WWW_USER_PASSWORD`, `POSTGRES_PASSWORD` i adresy połączeń w compose) i nie udostępniaj portu 8080 publicznie.
 
 Przykładowe DAG-i Airflow są wyłączone (`AIRFLOW__CORE__LOAD_EXAMPLES: 'false'` w `docker-compose.yaml`), więc w UI widać tylko `apartment_scrapper` i `maintenance`. Zmiany zmiennych środowiskowych w compose wymagają `docker compose up -d`, żeby kontenery zostały odtworzone z nową konfiguracją.
 
@@ -409,3 +414,37 @@ Raporty liczące średnie (np. cena za m² per dzielnica) powinny te przypadki o
 - Tekst `"Brak danych"` jest zapisywany w `parse_offer` i rozpoznawany w `clean_floor` (ten sam literał w dwóch modułach). Planowane: wspólna stała.
 - Oferty inwestycji deweloperskich (zakresy typu „40-65 m²”, „2-4 pokoje”) są odrzucane w stagingu — wymagają innego sposobu scrapowania. Planowane: pobieranie ich z osobnego źródła (rynek pierwotny) jako ćwiczenie integracji danych z wielu źródeł.
 - Kolejne raporty gold: najdłużej wiszące oferty, zmiany cen.
+
+## Roadmapa
+
+Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (Azure), będzie osobnym repozytorium.
+
+**Etap 1: jakość i CI**
+- [ ] Adnotacje typów w `notifications.py` i `parsing.py`, potem `disallow_untyped_defs` w `mypy.ini`.
+- [ ] mypy dla pliku DAG-a (w jobie CI `dag-import`, który ma zainstalowany Airflow).
+- [ ] dbt w CI: `dbt parse` (bez prawdziwej bazy), ewentualnie sqlfluff.
+- [ ] Raport jakości: ostrzeżenie, gdy artefakt dbt jest nieświeży (`metadata.generated_at` w `run_results.json`).
+- [ ] Raport jakości: bez powtarzających się linków; `get_pandas_df` przez silnik SQLAlchemy (usuwa `UserWarning` pandas).
+- [ ] Build obrazu Dockera w CI.
+
+**Etap 2: dług techniczny** (szczegóły w „Znane ograniczenia i plany”)
+- [ ] `load_data`: wstawianie po nazwach kluczy zamiast kolejności.
+- [ ] Wspólna stała dla `"Brak danych"`.
+- [ ] `clean_street`: prefiksy `al.`, `pl.`, `os.`.
+- [ ] Parsowanie z JSON-a `__NEXT_DATA__` zamiast HTML-a (mniej danych w XCom, wyjaśnienie 51 vs 72 ofert na stronę).
+- [ ] Usunięcie `apartments_silver_legacy` i kopii `*_backup_*` (po ok. miesiącu stabilnego dbt, połowa listopada 2026).
+
+**Etap 3: widoczny efekt**
+- [ ] Model gold: zmiany cen ofert (na historii SCD2).
+- [ ] Model gold: czas wiszenia oferty per dzielnica.
+- [ ] Dashboard (np. Metabase albo Streamlit) na warstwie gold, zrzut ekranu w README.
+
+**Etap 4: rozszerzenia (opcjonalne)**
+- [ ] Rynek pierwotny jako drugie źródło danych.
+- [ ] Kolejne miasta.
+- [ ] Wykrywanie „okazji”: oferty tańsze niż wynika z dzielnicy, metrażu i piętra.
+
+**Kryteria ukończenia (Definition of Done)**
+- [ ] 3-4 tygodnie nocnych runów bez ręcznej interwencji.
+- [ ] Świeży `git clone` + README → działający pipeline w mniej niż 30 minut.
+- [ ] Efekt widoczny w README (dashboard lub raport).
