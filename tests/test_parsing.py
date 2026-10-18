@@ -1,5 +1,6 @@
 import pytest
 from apartments.parsing import (
+    count_listing_items,
     get_apartment_id,
     get_apartment_ids,
     get_total_pages,
@@ -191,3 +192,28 @@ def test_get_total_pages_raises_value_error():
     # Act & Assert
     with pytest.raises(ValueError):
         get_total_pages(empty_data_html)
+
+
+def test_count_listing_items_counts_json_items():
+    """Liczba ogłoszeń pochodzi z listy `items` w __NEXT_DATA__."""
+    # Arrange
+    html = (
+        '<html><body><script id="__NEXT_DATA__" type="application/json">'
+        '{"props": {"pageProps": {"data": {"searchAds": {"items": [{}, {}, {}]}}}}}'
+        "</script></body></html>"
+    )
+
+    # Act
+    result = count_listing_items(html)
+
+    # Assert
+    assert result == 3
+
+
+def test_count_listing_items_json_without_tag_returns_none():
+    """Brak __NEXT_DATA__ to tylko informacja diagnostyczna: None, a nie wyjątek."""
+    # Act
+    result = count_listing_items("<html><body></body></html>")
+
+    # Assert
+    assert result is None
