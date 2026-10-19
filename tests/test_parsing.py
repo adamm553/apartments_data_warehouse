@@ -3,7 +3,7 @@ from apartments.parsing import (
     count_listing_items,
     get_apartment_id,
     get_apartment_ids,
-    get_total_pages,
+    get_pagination,
     parse_offer,
     parse_offers,
 )
@@ -168,7 +168,7 @@ def test_parse_offers_skips_duplicates_and_invalid():
     assert ids == ["4DjOC", "9xyz"]
 
 
-def test_get_total_pages_reads_pagination():
+def test_get_pagination_reads_pagination():
     # Arrange
     next_data_html = (
         "<html><body>"
@@ -179,19 +179,20 @@ def test_get_total_pages_reads_pagination():
     )
 
     # Act
-    result = get_total_pages(next_data_html)
+    pagination = get_pagination(next_data_html)
+    result = pagination["totalPages"]
 
     # Assert
     assert result == 78
 
 
-def test_get_total_pages_raises_value_error():
+def test_get_pagination_raises_value_error():
     # Arrange
     empty_data_html = "<html><body></body></html>"
 
     # Act & Assert
     with pytest.raises(ValueError):
-        get_total_pages(empty_data_html)
+        get_pagination(empty_data_html)
 
 
 def test_count_listing_items_counts_json_items():

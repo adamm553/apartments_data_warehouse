@@ -6,7 +6,7 @@ from bs4 import BeautifulSoup, Tag
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
-from .parsing import count_listing_items, get_apartment_ids, get_total_pages
+from .parsing import count_listing_items, get_apartment_ids, get_pagination
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -15,9 +15,6 @@ HEADERS = {
 MAX_PAGES = 150
 BASE_URL = "https://www.otodom.pl/pl/wyniki/sprzedaz/mieszkanie/"
 PAGE_PAUSE = 5  # Sekundy przerwy przed każdym żądaniem, żeby nie obciążyć strony
-MIN_ARTICLES_PER_PAGE = 20  # Normalnie na stronie jest około 60-70 wartości
-THIN_PAGE_RETRIES = 2  # łączna liczba prób wyniesie 3
-THIN_PAGE_PAUSE = 30  # Przy chudej stronie trzeba zwiększyć czas oczekiwania
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +53,8 @@ def fetch_offers(
     seen_ids: set[str] = set()
 
     first_html = fetch_page(session, 1)
-    total_pages = get_total_pages(first_html)
+    pagination = get_pagination(first_html)
+    total_pages = pagination["totalPages"]
     if total_pages > max_pages:
         logger.warning(
             f"Otodom podaje {total_pages} stron, pobieram tylko {max_pages}."
@@ -67,27 +65,19 @@ def fetch_offers(
         html = first_html if page == 1 else fetch_page(session, page)
         oferty = BeautifulSoup(html, "html.parser").find_all("article")
 
-        retries_left = THIN_PAGE_RETRIES
-        while page < total_pages and len(oferty) < MIN_ARTICLES_PER_PAGE:
-            if retries_left == 0:
-                raise ValueError(
-                    f"Strona nadal chuda po {THIN_PAGE_RETRIES + 1} próbach "
-                    f"(numer strony {page}/{total_pages}, {len(oferty)} artykułów). "
-                    "Możliwa blokada lub zmiana strony Otodom."
-                )
-            json_items = count_listing_items(html)
-            logger.warning(
-                f"Chuda strona {page}/{total_pages}: {len(oferty)} artykułów w HTML, "
-                f"ogłoszeń w __NEXT_DATA__: {json_items if json_items is not None else 'brak JSON-a'}, ponawiam."
+        if count_listing_items(html) is None:
+            raise ValueError(
+                f"Strona {page} nie ma __NEXT_DATA__. Możliwe przyczyny: captcha, blokada, zmiana strony Otodom."
             )
-            time.sleep(THIN_PAGE_PAUSE)
-            html = fetch_page(session, page)
-            oferty = BeautifulSoup(html, "html.parser").find_all("article")
-            retries_left -= 1
 
         lista_mieszkan.extend(oferty)
         seen_ids.update(get_apartment_ids(oferty))
         logger.info(f"Strona {page}/{total_pages}: {len(oferty)} artykułów.")
 
+    total_items = pagination.get("totalItems")
     logger.info(f"Pobrano {len(seen_ids)} unikalnych ofert z {total_pages} stron.")
+    if total_items:
+        logger.info(
+            f"Otodom deklaruje {total_items} ogłoszeń ({len(seen_ids) / total_items:.2%})"
+        )
     return [str(x) for x in lista_mieszkan], len(seen_ids)
