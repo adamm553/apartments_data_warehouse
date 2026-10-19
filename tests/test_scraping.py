@@ -83,7 +83,6 @@ def test_build_session_retries_config():
 def test_fetch_offers_fetches_all_pages(monkeypatch):
     """Scrapper pobiera dokładnie tyle stron, ile podaje `totalPages` z pierwszej strony."""
     # Arrange
-    monkeypatch.setattr(scraping, "MIN_ARTICLES_PER_PAGE", 1)
     session = fake_otodom(
         monkeypatch,
         [
@@ -101,17 +100,15 @@ def test_fetch_offers_fetches_all_pages(monkeypatch):
     assert len(htmls) == 5
 
 
-def test_fetch_offers_retries_thin_page(monkeypatch):
-    """Chuda strona (nie ostatnia) jest pobierana ponownie; pełna odpowiedź przy ponowieniu wystarcza."""
-    # Arrange
-    monkeypatch.setattr(scraping, "MIN_ARTICLES_PER_PAGE", 2)
+def test_fetch_offers_accepts_small_page(monkeypatch):
+    """Chuda strona w środku jest przyjęta, zwraca wartości i scraper idzie dalej."""
+
     session = fake_otodom(
         monkeypatch,
         [
             results_page(["a1", "a2"], total_pages=3),
             results_page(["b1"], total_pages=3),
-            results_page(["b1", "b2"], total_pages=3),
-            results_page(["c1"], total_pages=3),
+            results_page(["c1", "c2"], total_pages=3),
         ],
     )
 
@@ -122,37 +119,17 @@ def test_fetch_offers_retries_thin_page(monkeypatch):
     assert offer_count == 5
 
 
-def test_fetch_offers_raises_when_page_stays_thin(monkeypatch):
-    """Chuda strona także po wszystkich ponowieniach przerywa scraping, zamiast pominąć oferty."""
+def test_fetch_offers_page_without_next_data_raises(monkeypatch):
+    """Strona bez __NEXT_DATA__ zwraca ValueError."""
     # Arrange
-    monkeypatch.setattr(scraping, "MIN_ARTICLES_PER_PAGE", 2)
-    monkeypatch.setattr(scraping, "THIN_PAGE_RETRIES", 2)
-    thin = results_page(["x1"], total_pages=3)
-    session = fake_otodom(
-        monkeypatch, [results_page(["a1", "a2"], total_pages=3)] + [thin] * 3
-    )
-
-    # Act & Assert
-    with pytest.raises(ValueError, match="numer strony"):
-        fetch_offers(session=session)
-
-
-def test_fetch_offers_thin_page_waning_shows_json_items(monkeypatch, caplog):
-    """Warning chudej strony podaje też liczbę ogłoszeń w __NEXT_DATA__ (diagnoza: HTML vs JSON)."""
-    # Arrange
-    monkeypatch.setattr(scraping, "MIN_ARTICLES_PER_PAGE", 2)
     session = fake_otodom(
         monkeypatch,
         [
             results_page(["a1", "a2"], total_pages=3),
-            results_page(["b1"], total_pages=3, json_items=72),
-            results_page(["b1", "b2"], total_pages=3),
-            results_page(["c1"], total_pages=3),
+            "<html><body>Captcha</body></html>",
         ],
     )
 
-    # Act
-    fetch_offers(session=session)
-
-    # Assert
-    assert "ogłoszeń w __NEXT_DATA__: 72" in caplog.text
+    # Act & Assert
+    with pytest.raises(ValueError, match="nie ma __NEXT_DATA__"):
+        fetch_offers(session=session)

@@ -119,26 +119,24 @@ def _load_next_data(html: str) -> dict | None:
     return json.loads(script_tag.get_text())
 
 
-def get_total_pages(html: str) -> int:
-    """Zwraca liczbę stron wyników z JSON-a `__NEXT_DATA__` strony wyszukiwania Otodom.
+def get_pagination(html: str) -> dict:
+    """Zwraca słownik `pagination` z JSON-a `__NEXT_DATA__` strony wyszukiwania Otodom.
 
-    Otodom osadza w HTML-u dane strony (Next.js) w tagu
-    `<script id="__NEXT_DATA__">`; liczba stron jest w
-    `props.pageProps.data.searchAds.pagination.totalPages`.
+    Zawiera m.in. `totalPages` (liczba stron wyników) i `totalItems` (liczba ogłoszeń,
+    razem z inwestycjami deweloperskimi).
 
     Raises:
-        ValueError: gdy w HTML-u nie ma tagu `__NEXT_DATA__` (prawdopodobna zmiana
-            struktury strony). Scraping ma się wtedy zatrzymać, zamiast pobrać
-            niepełne dane.
+        ValueError: gdy w HTML-u nie ma tagu `__NEXT_DATA__` (captcha, blokada albo
+            zmiana struktury strony). Bez liczby stron scraping nie może ruszyć.
     """
     data = _load_next_data(html)
     if data is None:
         raise ValueError(
             "W pliku HTML brakuje liczby stron (tag __NEXT_DATA__). "
-            "Prawdopodobna zmiana kodu strony Otodom."
+            "Możliwe przyczyny: captcha, blokada, zmiana strony Otodom."
         )
 
-    return data["props"]["pageProps"]["data"]["searchAds"]["pagination"]["totalPages"]
+    return data["props"]["pageProps"]["data"]["searchAds"]["pagination"]
 
 
 def count_listing_items(html: str) -> int | None:
