@@ -408,9 +408,11 @@ Raporty liczące średnie (np. cena za m² per dzielnica) powinny te przypadki o
 
 ## Znane ograniczenia i plany
 
-- Do 18.10.2026 scraper kończył na pierwszej stronie bez nowych ID, czyli po ok. 35-43 z 78 stron (Otodom podaje ok. 5600 ogłoszeń w Katowicach, scraper pobierał ok. 2000). Historia SCD2 sprzed tej daty jest więc niepełna: oferty, których danego dnia nie pobrano, mogły zostać zamknięte i ponownie otwarte. Pierwszy run z pełną paginacją pokaże w `gold_new_offers_by_district` i w rekomendacjach sztuczny skok „nowych” ofert (oferty wiszące wcześniej, ale nigdy niepobrane).
+- Do 18.10.2026 scraper kończył na pierwszej stronie bez nowych ID (ok. 35-43 strona). Pierwszy pełny run (20.10.2026) pokazał, że to zatrzymanie gubiło niewiele: z 80 stron wyników pobrano 2184 unikalne oferty (wcześniej ok. 2000-2300), a strony 41-80 zawierały razem ok. 600 artykułów, od ok. 65. strony po 1-3. Historia SCD2 sprzed tej daty może więc mieć pojedyncze fałszywe „zniknięcia” ofert z końcowych stron, ale nie systematyczną lukę.
 - Otodom zwraca czasem w środku wyników strony z kilkoma ofertami zamiast ok. 60 (potwierdzone w przeglądarce 19.10.2026; HTML i `__NEXT_DATA__` mają wtedy tyle samo ogłoszeń). To one zatrzymywały dawną heurystykę „brak nowych ID” i chwilową wersję z ponawianiem „chudych” stron (18-19.10). Scraper przyjmuje je normalnie; kompletność ocenia log z `totalItems`, a twardą ochroną przed niepełnym snapshotem jest sanity check liczby ofert.
-- Lista ofert w HTML przechodzi przez XCom: ok. 18 kB na ofertę, czyli ok. 35 MB na run przy 2000 ofert i ok. 85-100 MB przy pełnej paginacji. Planowane: parsowanie ofert z JSON-a `__NEXT_DATA__` (pola liczbowe, bez HTML-a).
+- Lista ofert w HTML przechodzi przez XCom: ok. 18 kB na `<article>`, przy ok. 2650 artykułach na run to ok. 48 MB. Planowane: parsowanie ofert z JSON-a `__NEXT_DATA__` (pola liczbowe, bez HTML-a).
+- `totalItems` z paginacji Otodom (ok. 5700) liczy szerzej niż mieszkania pobierane przez scraper (ok. 2200; prawdopodobnie razem z inwestycjami i ich lokalami), więc procent w logu kompletności nie oznacza odsetka brakujących ofert. Obserwowana jest jego stabilność między runami (20.10.2026: 37,97%).
+- Do `apartments_bronze` trafiają też dane z runów zatrzymanych później przez sanity check (np. 150 ofert z 17.10.2026). Zaniżają one średnią z 7 dni używaną przez sanity check (20.10.2026: średnia 1659 przy ok. 2200 ofert dziennie).
 - Kilka runów z tym samym `ds`: jeśli oferta zmieni się między nimi, snapshot tworzy wersję o zerowej długości (`dbt_valid_from = dbt_valid_to`), niewidoczną w zapytaniach o stan na dany dzień. Taka wersja ma ten sam `dbt_scd_id` co następna, więc przy kolejnej zmianie oferty dbt zaktualizuje `dbt_valid_to` w obu wierszach. Unikać wielokrotnych runów tego samego dnia; ewentualne wersje zerowe można usunąć jak w migracji 002.
 - `apartments_silver_legacy` i kopie `*_backup_*` do usunięcia po okresie stabilnego działania dbt.
 - `load_data` wstawia `tuple(oferta.values())`, czyli zależy od **kolejności kluczy** w słowniku z `parse_offer` (musi odpowiadać kolejności kolumn w `INSERT`). Testy tego nie wychwycą, bo `==` na słownikach ignoruje kolejność. Planowane: odwoływanie się do kluczy po nazwie.
@@ -436,8 +438,8 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 - [ ] Wspólna stała dla `"Brak danych"`.
 - [ ] `clean_street`: prefiksy `al.`, `pl.`, `os.`.
 - [x] Paginacja z JSON-a `__NEXT_DATA__` (`totalPages`) zamiast heurystyki „brak nowych ID”.
-- [ ] Próg kompletności scrapingu (pobrane unikalne oferty vs `totalItems`) po zebraniu danych z kilku nocy.
-- [ ] Parsowanie ofert z JSON-a `__NEXT_DATA__` zamiast HTML-a (XCom z ok. 100 MB do ułamka; **priorytet** po obserwacji pierwszych pełnych runów).
+- [ ] Lepsza miara kompletności scrapingu (np. liczba ogłoszeń `FLAT` w `__NEXT_DATA__` vs pobrane oferty) i próg po zebraniu danych z kilku nocy.
+- [ ] Parsowanie ofert z JSON-a `__NEXT_DATA__` zamiast HTML-a (XCom z ok. 48 MB do ułamka; koniec ofert z błędnie przypisanym ID, gdy pierwszy link w karcie prowadzi do innego ogłoszenia).
 - [ ] Usunięcie `apartments_silver_legacy` i kopii `*_backup_*` (po ok. miesiącu stabilnego dbt, połowa listopada 2026).
 
 **Etap 3: widoczny efekt**
