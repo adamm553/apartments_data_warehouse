@@ -3,7 +3,10 @@ from apartments.parsing import (
     count_listing_items,
     get_apartment_id,
     get_apartment_ids,
+    get_listing_items,
     get_pagination,
+    parse_listing_item,
+    parse_listing_items,
     parse_offer,
     parse_offers,
 )
@@ -24,6 +27,52 @@ OFFER_HTML = (
     "<span>5 piętro</span>"
     "</article>"
 )
+
+
+def listing_item(
+    offer_id: str = "4DjOC",
+    estate: str = "FLAT",
+    title: str | None = "Apartament 4 pok. 87 m², widok na park",
+    price: float | None = 1179000,
+    rooms: str | None = "FOUR",
+    area: float | None = 87.34,
+    floor: str | None = "FIFTH",
+    street: str | None = "ul. Ceglana",
+    district: str | None = "Brynów",
+    city: str | None = "Katowice",
+) -> dict:
+    """Jedno ogłoszenie z `__NEXT_DATA__` w kształcie jak w prawdziwej odpowiedzi Otodom.
+
+    Wartość `None` odtwarza brak danych tak, jak wysyła go Otodom: `street=None` daje
+    `address.street = None`, `price=None` daje `totalPrice = None`, a `district=None`
+    lub `city=None` usuwa dany poziom z `reverseGeocoding.locations`.
+    """
+    locations = [{"locationLevel": "voivodeship", "name": "śląskie"}]
+    if city is not None:
+        locations.append({"locationLevel": "city_or_village", "name": city})
+    if district is not None:
+        locations.append({"locationLevel": "district", "name": district})
+    return {
+        "slug": f"mieszkanie-4-pok-katowice-ID{offer_id}",
+        "estate": estate,
+        "title": title,
+        "totalPrice": {"value": price, "currency": "PLN"}
+        if price is not None
+        else None,
+        "roomsNumber": rooms,
+        "areaInSquareMeters": area,
+        "floorNumber": floor,
+        "location": {
+            "address": {
+                "street": {"name": street, "number": None}
+                if street is not None
+                else None,
+                "city": None,
+                "province": None,
+            },
+            "reverseGeocoding": {"locations": locations},
+        },
+    }
 
 
 def make_article(html: str) -> Tag:
@@ -218,3 +267,109 @@ def test_count_listing_items_json_without_tag_returns_none():
 
     # Assert
     assert result is None
+
+
+def test_parse_listing_item_maps_flat():
+    """Mieszkanie z JSON-a daje słownik w formacie parse_offer: te same klucze w tej samej kolejności."""
+    # Act
+    result = parse_listing_item(listing_item(), "2026-10-20")
+
+    # Assert
+    assert result == {
+        "ID": "4DjOC",
+        "Tytuł": "Apartament 4 pok. 87 m², widok na park",
+        "Cena": 1179000,
+        "Pokoje": 4,
+        "Powierzchnia": 87.34,
+        "Ulica": "ul. Ceglana",
+        "Dzielnica": "Brynów",
+        "Miasto": "Katowice",
+        "Piętro": 5,
+        "Data dodania": "2026-10-20",
+    }
+    assert list(result.keys()) == [
+        "ID",
+        "Tytuł",
+        "Cena",
+        "Pokoje",
+        "Powierzchnia",
+        "Ulica",
+        "Dzielnica",
+        "Miasto",
+        "Piętro",
+        "Data dodania",
+    ]
+
+
+def test_parse_listing_item_missing_floor_as_brak_danych():
+    """Brak piętra daje `Brak danych`, podobnie jak w parse_offer. Liczba -1 w bronze zamieniłaby się w `clean_floor` na 1"""
+    # Act
+    result = parse_listing_item(listing_item(floor=None), "2026-10-20")
+
+    # Assert
+    assert result["Piętro"] == "Brak danych"
+
+
+def test_parse_listing_item_skips_investment():
+    """Item z wartością `estate = INVESTMENT` jest pomijany. Inwestycje nie są obsługiwane przez parsing."""
+    # Act
+    result = parse_listing_item(listing_item(estate="INVESTMENT"), "2026-10-20")
+
+    # Assert
+    assert result is None
+
+
+def test_parse_listing_item_skips_offer_without_district():
+    """Wartość bez dzielnicy zwraca None i jest pomijana."""
+    # Act
+    result = parse_listing_item(listing_item(district=None), "2026-10-20")
+
+    # Assert
+    assert result is None
+
+
+def test_parse_listing_item_ground_returns_0():
+    """Wartość `GROUND` w zmiennej piętro zwraca 0"""
+    # Act
+    result = parse_listing_item(listing_item(floor="GROUND"), "2026-10-20")
+
+    # Assert
+    assert result["Piętro"] == 0
+
+
+def test_parse_listing_items_skips_investments_and_duplicates():
+    """Lista z mieszkaniem, inwestycją i duplikatem zwraca jeden element"""
+    # Arrange
+    offers = [
+        listing_item(),
+        listing_item(estate="INVESTMENT"),
+        listing_item(),
+    ]
+
+    # Act
+    result = parse_listing_items(offers, "2026-10-20")
+
+    # Assert
+    assert len(result) == 1
+
+
+def test_get_listing_items_returns_items_from_next_data():
+    """Ogłoszenie to lista `items` z JSON-a __NEXT_DATA__ strona wyników."""
+    # Arrange
+    html = (
+        '<html><body><script id="__NEXT_DATA__" type="application/json">'
+        '{"props": {"pageProps": {"data": {"searchAds": {"items": [{"slug": "a-ID1"}, {"slug": "b-ID2"}]}}}}}'
+        "</script></body></html>"
+    )
+
+    # Act
+    result = get_listing_items(html)
+
+    # Assert
+    assert result == [{"slug": "a-ID1"}, {"slug": "b-ID2"}]
+
+
+def test_get_listing_items_raises_without_next_data():
+    """Strona bez __NEXT_DATA__ (np. captcha) to błąd strony, a nie pusta lista ofert."""
+    with pytest.raises(ValueError, match="W stronie brakuje jsona"):
+        get_listing_items("<html><body></body></html>")

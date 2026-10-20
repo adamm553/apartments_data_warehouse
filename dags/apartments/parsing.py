@@ -6,6 +6,38 @@ from bs4 import BeautifulSoup
 logger = logging.getLogger(__name__)
 
 
+# Enumy z `__NEXT_DATA__` → liczby. Nieznane wartości są przepuszczane bez zmian
+# (`.get(x, x)`), żeby `clean_floor`/`clean_rooms` w stagingu zalogowały je jak nieznany tekst z HTML-a.
+# ABOVE_TENTH → 10: tyle dawał dawny parser HTML (cyfry z „> 10”), a test dbt na piętrze ma zakres -1..10.
+FLOOR_MAPPING = {
+    "GROUND": 0,
+    "FIRST": 1,
+    "SECOND": 2,
+    "THIRD": 3,
+    "FOURTH": 4,
+    "FIFTH": 5,
+    "SIXTH": 6,
+    "SEVENTH": 7,
+    "EIGHTH": 8,
+    "NINTH": 9,
+    "TENTH": 10,
+    "ABOVE_TENTH": 10,
+}
+
+ROOM_MAPPING = {
+    "ONE": 1,
+    "TWO": 2,
+    "THREE": 3,
+    "FOUR": 4,
+    "FIVE": 5,
+    "SIX": 6,
+    "SEVEN": 7,
+    "EIGHT": 8,
+    "NINE": 9,
+    "TEN": 10,
+}
+
+
 def get_apartment_id(article) -> str | None:
     link_tag = article.find("a")
     if not link_tag:
@@ -147,3 +179,99 @@ def count_listing_items(html: str) -> int | None:
         return None
 
     return len(data["props"]["pageProps"]["data"]["searchAds"]["items"])
+
+
+def get_listing_items(html: str) -> list[dict]:
+    """Zwraca listę ogłoszeń (`searchAds.items`) z JSON-a `__NEXT_DATA__` strony wyników.
+
+    Raises:
+        ValueError: gdy strona nie ma `__NEXT_DATA__` (captcha, blokada, zmiana struktury).
+            Pusta lista wyglądałaby jak strona bez ofert i ukryłaby problem.
+    """
+    data = _load_next_data(html)
+    if data is None:
+        raise ValueError("W stronie brakuje jsona. Możliwa awaria.")
+    items = data["props"]["pageProps"]["data"]["searchAds"]["items"]
+    return items
+
+
+def parse_listing_item(item: dict, ds: str) -> dict | None:
+    """Zamienia jedno ogłoszenie z `__NEXT_DATA__` na słownik w formacie `parse_offer`.
+
+    Te same klucze w tej samej kolejności (od niej zależy `load_data`) i wartości, które
+    `clean_*` w stagingu przetwarza tak jak tekst z HTML-a. Dzięki temu bronze, staging
+    i historia SCD2 nie zmieniają się przy przejściu z HTML-a na JSON:
+    - brak piętra → "Brak danych" (`clean_floor` → -1; liczba -1 w bronze dałaby 1),
+    - ulica bez `clean_street` (bronze przechowuje surowe dane),
+    - `Data dodania` = `ds` (data runu), a nie data dodania ogłoszenia.
+
+    Returns:
+        Słownik oferty albo None, gdy ogłoszenie nie jest mieszkaniem (`estate != "FLAT"`,
+        np. inwestycja z zakresem metrażu) lub nie ma dzielnicy albo miasta
+        (odpowiednik niepełnego adresu w `parse_offer`).
+    """
+
+    if item["estate"] != "FLAT":
+        return None
+    bk = item["slug"].split("-ID")[-1]
+    street = item["location"]["address"]["street"]
+    ulica = street["name"] if street else None
+    locations = item["location"]["reverseGeocoding"]["locations"]
+    raw_price = item["totalPrice"]
+    cena = raw_price["value"] if raw_price else None
+    raw_floor = item["floorNumber"]
+    pietro = (
+        "Brak danych" if raw_floor is None else FLOOR_MAPPING.get(raw_floor, raw_floor)
+    )
+    raw_rooms = item["roomsNumber"]
+    pokoje = None if raw_rooms is None else ROOM_MAPPING.get(raw_rooms, raw_rooms)
+    dzielnica = None
+    miasto = None
+    for loc in locations:
+        if loc["locationLevel"] == "district":
+            dzielnica = loc["name"]
+            break
+
+    for loc in locations:
+        if loc["locationLevel"] == "city_or_village":
+            miasto = loc["name"]
+            break
+    if dzielnica is None or miasto is None:
+        logger.warning(f"Pomijam ofertę {bk}. Brak dzielnicy lub miasta")
+        return None
+    ap = {
+        "ID": bk,
+        "Tytuł": item["title"],
+        "Cena": cena,
+        "Pokoje": pokoje,
+        "Powierzchnia": item["areaInSquareMeters"],
+        "Ulica": ulica,
+        "Dzielnica": dzielnica,
+        "Miasto": miasto,
+        "Piętro": pietro,
+        "Data dodania": ds,
+    }
+
+    return ap
+
+
+def parse_listing_items(items: list[dict], ds: str) -> list[dict]:
+    """Zamienia listę ogłoszeń z `__NEXT_DATA__` na listę słowników jak `parse_offers`.
+
+    Pomija ogłoszenia, dla których `parse_listing_item` zwraca None, oraz duplikaty po ID
+    (ta sama oferta może pojawić się na kilku stronach wyników). Pusta lista, gdy nic nie zostało.
+    """
+    flats = []
+    seen_ids = set()
+    for item in items:
+        offer = parse_listing_item(item, ds)
+        if offer is None:
+            continue
+
+        if offer["ID"] in seen_ids:
+            logger.info(f"Oferta {offer['ID']} jest już w zbiorze.")
+            continue
+        seen_ids.add(offer["ID"])
+        flats.append(offer)
+
+    return flats
