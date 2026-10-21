@@ -12,6 +12,14 @@ sources:
           Oczyszczony snapshot ofert z bieżącego runu DAG-a (tylko Katowice,
           typy liczbowe). Ładowany przez task `create_staging_table` i nadpisywany
           przy każdym uruchomieniu. Jeden wiersz to jedna oferta.
+        data_tests:
+          - dbt_utils.expression_is_true:
+              arguments: 
+                expression: "LENGTH(bk) = 5"
+              config:
+                severity: warn
+                meta:
+                  alert: "bk o długości innej niż 5"
         columns:
           - name: cena
             description: "Cena w zł. Brak (NULL) = Zapytaj o cenę."
@@ -84,3 +92,12 @@ sources:
                     severity: error
                     meta:
                       alert: "Liczba pięter poza zakresem -1 i 10"
+          - name: bk
+            description: >
+              Wartość bk domyślnie powinna posiadać długość 5.
+              W niektórych przypadkach przypisywana jest inna 
+              wartość, wynikająca z różnych przyczyn.
+              Przykładowe błędne bk: 9P5lkd, 11570394.
+              Wartości te mogą być wynikiem z inwestycji albo
+              promowanych ofert. (stan na 21.10)
+            
