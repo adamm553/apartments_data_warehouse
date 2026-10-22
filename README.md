@@ -9,7 +9,7 @@ Pipeline ETL, który codziennie pobiera ogłoszenia sprzedaży mieszkań w Katow
 ## Architektura
 
 ```
-Otodom (HTML)
+Otodom (JSON __NEXT_DATA__ w HTML-u strony wyników)
    │  extract_data        scraping kolejnych stron wyników
    ▼
 transform_data            parsowanie ofert, deduplikacja
@@ -91,8 +91,8 @@ Kolumny: `bk`, `tytul`, `cena`, `powierzchnia`, `dzielnica`, `pierwsza_data_doda
 
 | Task | Opis |
 |---|---|
-| `extract_data` | Wywołuje `scraping.fetch_offers()`. Zwraca (XCom `return_value`) listę HTML ofert, a liczbę unikalnych ofert zapisuje do XCom pod kluczem `offer_count`. |
-| `transform_data` | Wywołuje `parsing.parse_offers(htmls, ds)`: parsuje HTML każdej oferty (cena, pokoje, powierzchnia, adres, piętro), pomija oferty bez ID, z niepełnym adresem i duplikaty. Wartości zostają surowym tekstem — konwersja typów dzieje się dopiero w `create_staging_table`. |
+| `extract_data` | Wywołuje `scraping.fetch_offers()`. Zwraca (XCom `return_value`) listę odchudzonych ogłoszeń z JSON-a `__NEXT_DATA__` (tylko pola potrzebne parserowi; ok. 2600 na run, razem z inwestycjami i duplikatami), a liczbę unikalnych mieszkań zapisuje do XCom pod kluczem `offer_count`. `execution_timeout` 20 min (normalnie ok. 9 min), ustawiony w `default_args` dla wszystkich tasków: zawieszony task kończy się czytelnym timeoutem. |
+| `transform_data` | Wywołuje `parsing.parse_listing_items(listings, ds)`: zamienia ogłoszenia na słowniki w formacie dawnego parsera HTML (te same klucze i kolejność), pomija inwestycje, ogłoszenia bez dzielnicy lub miasta i duplikaty. Wartości zostają surowe (np. liczby z JSON-a, „Brak danych” przy braku piętra) — konwersja typów dzieje się w `create_staging_table`. |
 | `load_data` | Zapisuje oferty do `apartments_bronze` (upsert po `bk` + data). |
 | `sanity_check_bronze` | Sanity check liczby ofert: porównuje liczbę ofert w bronze z dnia `ds` ze średnią dzienną z 7 poprzednich dni (`sql/bronze_volume_check.sql` + `quality.check_offer_volume`). Poniżej 50% średniej rzuca `ValueError` i zatrzymuje cały dalszy pipeline (staging i dbt), żeby awaria scrapera nie zamknęła ofert w historii SCD2. Brak historii z 7 dni = check pominięty z ostrzeżeniem. |
 | `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, wywołuje `cleansing.clean_offers(df)` (filtry + konwersja typów) i zapisuje wynik do `stg_apartments`. |
@@ -123,7 +123,7 @@ dags/
 └── apartments/               logika biznesowa, niezależna od Airflow (poza notifications)
     ├── scraping.py           pobieranie stron wyników z Otodom
     ├── notifications.py      wiadomości na Telegram, callbacki DAG-a
-    ├── parsing.py            parsowanie HTML ofert do słowników (surowy tekst)
+    ├── parsing.py            parsowanie ogłoszeń z JSON-a __NEXT_DATA__ do słowników (surowe wartości)
     ├── cleansing.py          czyszczenie danych do stagingu (tekst → liczby)
     ├── quality.py            checki jakości danych (sanity check liczby ofert)
     ├── sql_loader.py         wczytywanie zapytań z katalogu sql/
@@ -147,7 +147,7 @@ cd dags && python3 -c "from apartments.scraping import fetch_offers; html, n = f
 | `PAGE_PAUSE` | Przerwa przed każdym żądaniem (5 s), żeby nie obciążać Otodom. |
 | `fetch_page(session, page) -> str` | Jedno żądanie: przerwa `PAGE_PAUSE`, GET strony wyników, `raise_for_status()`, zwraca HTML. Ponawianie przy timeoutach i 429/5xx zapewnia sesja z `build_session()`. |
 | `build_session() -> requests.Session` | Sesja HTTP z ponawianiem (`urllib3.Retry` przez `HTTPAdapter`): do 3 ponowień z przerwami 2/4/8 s przy timeoucie, błędzie połączenia i odpowiedziach `408`/`429`/`5xx` (przy `429`/`503` respektuje nagłówek `Retry-After`). `403` i `404` nie są ponawiane. Dzięki temu chwilowy timeout nie przerywa całego scrapingu (retry Airflow zaczynałby od strony 1). |
-| `fetch_offers(max_pages=MAX_PAGES, session=None) -> tuple[list[str], int]` | Pobiera stronę 1, odczytuje z niej paginację (`parsing.get_pagination`, JSON `__NEXT_DATA__`) i pobiera strony `1..totalPages` (najwyżej `max_pages`, z ostrzeżeniem przy przycięciu). Sesja z `build_session()` albo podana w `session` (np. fałszywa w testach). Strony z małą liczbą ofert są przyjmowane: Otodom sam zwraca czasem krótsze strony w środku wyników (widać to też w przeglądarce). Strona bez `__NEXT_DATA__` (captcha, blokada, zmiana struktury) przerywa scraping `ValueError`. Na końcu loguje liczbę unikalnych ofert i, jeśli Otodom podał `totalItems`, procent pobranych ogłoszeń (diagnostyka kompletności; brak `totalItems` nie przerywa scrapingu). Zwraca krotkę: lista HTML ofert jako `str` (może zawierać duplikaty, które usuwa parsowanie) oraz liczba unikalnych ID. Pokryty testami w `tests/test_scraping.py` (fałszywa sesja zamiast sieci). |
+| `fetch_offers(max_pages=MAX_PAGES, session=None) -> tuple[list[dict], int]` | Pobiera stronę 1, odczytuje z niej paginację (`parsing.get_pagination`) i pobiera strony `1..totalPages` (najwyżej `max_pages`, z ostrzeżeniem przy przycięciu). Z każdej strony bierze ogłoszenia z JSON-a `__NEXT_DATA__` (`parsing.get_listing_items`) i odchudza je (`parsing.slim_listing_item`). Strony z małą liczbą ogłoszeń są przyjmowane (Otodom zwraca je czasem w środku wyników). Strona bez `__NEXT_DATA__` przerywa scraping `ValueError` z numerem strony (oryginalny wyjątek dołączony przez `raise ... from`). Na końcu loguje liczbę unikalnych mieszkań i, jeśli Otodom podał `totalItems`, ich procent. Zwraca krotkę: odchudzone ogłoszenia (także inwestycje i duplikaty, które filtruje `parse_listing_items`) oraz liczbę unikalnych mieszkań (`estate == FLAT`). Pokryty testami w `tests/test_scraping.py` (fałszywa sesja zamiast sieci). |
 
 ### `apartments/parsing.py`
 
@@ -162,8 +162,10 @@ Używany przez `scraping.py` (liczba stron z `__NEXT_DATA__`, ID ofert na stroni
 | `get_listing_items(html) -> list[dict]` | Lista ogłoszeń (`searchAds.items`) z `__NEXT_DATA__` strony wyników. Rzuca `ValueError`, gdy strona nie ma tego JSON-a. |
 | `parse_listing_item(item, ds) -> dict \| None` | Zamienia ogłoszenie z JSON-a na słownik w formacie `parse_offer` (te same klucze i kolejność; piętro i pokoje z enumów `FLOOR_MAPPING`/`ROOM_MAPPING`, brak piętra jako „Brak danych”, ulica surowa, `Data dodania` = `ds`). `None` dla ogłoszeń innych niż `FLAT` i bez dzielnicy lub miasta. |
 | `parse_listing_items(items, ds) -> list[dict]` | Jak `parse_offers`, ale dla ogłoszeń z JSON-a: pomija `None` i duplikaty po ID. |
+| `get_listing_id(item) -> str` | ID oferty z `slug` ogłoszenia (fragment po `-ID`); jedno miejsce z formatem ID dla parsera i scrapera. |
+| `slim_listing_item(item) -> dict` | Zostawia w ogłoszeniu tylko pola z `LISTING_FIELDS` (te, których używa `parse_listing_item`), żeby XCom nie woził zdjęć, danych agencji itp. Brak któregoś pola daje `KeyError` od razu w `extract_data` (zamiast cichego `None`, które np. dla piętra zamieniłoby się w „Brak danych” dla wszystkich ofert). Test pilnuje, że odchudzenie nie zmienia wyniku parsowania. |
 
-Funkcje `get_listing_items` i `parse_listing_item(s)` przygotowują przejście z parsowania HTML-a na JSON `__NEXT_DATA__` (etap 3); na razie pipeline nadal używa `parse_offers`. Rekonsyliacja na próbce strony (17.10.2026, 54 mieszkania): zgodne wszystkie kolumny śledzone przez snapshot poza jednym tytułem, którego parser HTML nie znalazł; jedna oferta tylko w HTML-u miała błędnie przypisane ID (pierwszy link w karcie prowadził do innego ogłoszenia).
+Od 22.10.2026 pipeline parsuje oferty z JSON-a `__NEXT_DATA__` (`get_listing_items` → `slim_listing_item` → `parse_listing_items`) zamiast z HTML-a. Funkcje parsera HTML (`parse_offer`, `parse_offers`, `get_apartment_id(s)`, `count_listing_items`) zostają do czasu potwierdzenia stabilności nowej ścieżki. Przed przełączeniem rekonsyliacja na próbce strony (17.10.2026, 54 mieszkania) pokazała zgodność wszystkich kolumn śledzonych przez snapshot poza jednym tytułem, którego parser HTML nie znalazł; jedna oferta tylko w HTML-u miała błędnie przypisane ID.
 | `parse_offer(html, ds) -> dict \| None` | Parsuje HTML jednej oferty do słownika z kluczami `ID, Tytuł, Cena, Pokoje, Powierzchnia, Ulica, Dzielnica, Miasto, Piętro, Data dodania` (`Data dodania` = `ds`). Wartości to surowy tekst z HTML-a. Zwraca `None`, gdy oferta nie ma ID albo adres ma mniej niż 3 części. Brakujące pola: `Cena`/`Pokoje`/`Powierzchnia`/`Tytuł` → `None`, `Ulica` → `None` (adres z 3 częściami), `Piętro` → `"Brak danych"` (rozpoznaje też „parter”, bez względu na wielkość liter). |
 | `parse_offers(htmls, ds) -> list[dict]` | Wywołuje `parse_offer` dla każdego HTML-a, pomija odrzucone oferty i duplikaty ID (loguje ID duplikatu). Zachowuje kolejność wejścia. Dla pustej listy zwraca `[]`. |
 
@@ -416,8 +418,8 @@ Raporty liczące średnie (np. cena za m² per dzielnica) powinny te przypadki o
 
 - Do 18.10.2026 scraper kończył na pierwszej stronie bez nowych ID (ok. 35-43 strona). Pierwszy pełny run (20.10.2026) pokazał, że to zatrzymanie gubiło niewiele: z 80 stron wyników pobrano 2184 unikalne oferty (wcześniej ok. 2000-2300), a strony 41-80 zawierały razem ok. 600 artykułów, od ok. 65. strony po 1-3. Historia SCD2 sprzed tej daty może więc mieć pojedyncze fałszywe „zniknięcia” ofert z końcowych stron, ale nie systematyczną lukę.
 - Otodom zwraca czasem w środku wyników strony z kilkoma ofertami zamiast ok. 60 (potwierdzone w przeglądarce 19.10.2026; HTML i `__NEXT_DATA__` mają wtedy tyle samo ogłoszeń). To one zatrzymywały dawną heurystykę „brak nowych ID” i chwilową wersję z ponawianiem „chudych” stron (18-19.10). Scraper przyjmuje je normalnie; kompletność ocenia log z `totalItems`, a twardą ochroną przed niepełnym snapshotem jest sanity check liczby ofert.
-- Lista ofert w HTML przechodzi przez XCom: ok. 18 kB na `<article>`, przy ok. 2650 artykułach na run to ok. 48 MB. Planowane: parsowanie ofert z JSON-a `__NEXT_DATA__` (pola liczbowe, bez HTML-a).
-- **Fantomowe klucze ofert (parser HTML).** `get_apartment_id` bierze ID z pierwszego linku w karcie oferty, a w części kart ten link prowadzi gdzie indziej: do inwestycji deweloperskiej (ID liczbowe, 7-8 znaków, np. `11570394`) albo do ogłoszenia „polecanego” (`/hpr/...`, 6 znaków, np. `9P5lkd`). Taki wiersz ma dane innej oferty pod cudzym kluczem: pod jednym ID inwestycji pojawiają się z dnia na dzień różne lokale, co w silver wygląda na częste zmiany ceny (np. `11570394`: 10 wersji, cztery różne mieszkania), a fantom `/hpr/` duplikuje istniejącą ofertę. Skala: 19 z ok. 3400 kluczy w bronze (stan na 21.10.2026; wszystkie poprawne klucze mają 5 znaków). Wiersze zostają w historii (silver to zapis tego, co zebrano); nowe wykrywa test `LENGTH(bk) = 5` na stagingu, przyczynę usunie przejście na JSON `__NEXT_DATA__` (każde ogłoszenie ma tam własny `slug`), a raporty z historii cen muszą te klucze pomijać.
+- Do 22.10.2026 przez XCom przechodziła lista HTML ofert (ok. 18 kB na `<article>`, ok. 48 MB na run). Od przełączenia na JSON przechodzą odchudzone ogłoszenia (kilka pól na ogłoszenie).
+- **Fantomowe klucze ofert (parser HTML).** `get_apartment_id` bierze ID z pierwszego linku w karcie oferty, a w części kart ten link prowadzi gdzie indziej: do inwestycji deweloperskiej (ID liczbowe, 7-8 znaków, np. `11570394`) albo do ogłoszenia „polecanego” (`/hpr/...`, 6 znaków, np. `9P5lkd`). Taki wiersz ma dane innej oferty pod cudzym kluczem: pod jednym ID inwestycji pojawiają się z dnia na dzień różne lokale, co w silver wygląda na częste zmiany ceny (np. `11570394`: 10 wersji, cztery różne mieszkania), a fantom `/hpr/` duplikuje istniejącą ofertę. Skala: 19 z ok. 3400 kluczy w bronze (stan na 21.10.2026; wszystkie poprawne klucze mają 5 znaków). Wiersze zostają w historii (silver to zapis tego, co zebrano); nowe wykrywa test `LENGTH(bk) = 5` na stagingu, przyczynę usunie przejście na JSON `__NEXT_DATA__` (każde ogłoszenie ma tam własny `slug`), a raporty z historii cen muszą te klucze pomijać. Od przełączenia na JSON (22.10.2026) nowe fantomy nie powinny powstawać; test powinien zgłaszać 0 wierszy.
 - `totalItems` z paginacji Otodom (ok. 5700) liczy szerzej niż mieszkania pobierane przez scraper (ok. 2200; prawdopodobnie razem z inwestycjami i ich lokalami), więc procent w logu kompletności nie oznacza odsetka brakujących ofert. Obserwowana jest jego stabilność między runami (20.10.2026: 37,97%).
 - Do `apartments_bronze` trafiają też dane z runów zatrzymanych później przez sanity check (np. 150 ofert z 17.10.2026). Zaniżają one średnią z 7 dni używaną przez sanity check (20.10.2026: średnia 1659 przy ok. 2200 ofert dziennie).
 - Kilka runów z tym samym `ds`: jeśli oferta zmieni się między nimi, snapshot tworzy wersję o zerowej długości (`dbt_valid_from = dbt_valid_to`), niewidoczną w zapytaniach o stan na dany dzień. Taka wersja ma ten sam `dbt_scd_id` co następna, więc przy kolejnej zmianie oferty dbt zaktualizuje `dbt_valid_to` w obu wierszach. Unikać wielokrotnych runów tego samego dnia; ewentualne wersje zerowe można usunąć jak w migracji 002.
@@ -446,7 +448,9 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 - [ ] `clean_street`: prefiksy `al.`, `pl.`, `os.`.
 - [x] Paginacja z JSON-a `__NEXT_DATA__` (`totalPages`) zamiast heurystyki „brak nowych ID”.
 - [ ] Lepsza miara kompletności scrapingu (np. liczba ogłoszeń `FLAT` w `__NEXT_DATA__` vs pobrane oferty) i próg po zebraniu danych z kilku nocy.
-- [ ] Parsowanie ofert z JSON-a `__NEXT_DATA__` zamiast HTML-a (XCom z ok. 48 MB do ułamka; koniec ofert z błędnie przypisanym ID, gdy pierwszy link w karcie prowadzi do innego ogłoszenia).
+- [x] Parsowanie ofert z JSON-a `__NEXT_DATA__` zamiast HTML-a (22.10.2026).
+- [ ] Usunięcie parsera HTML (`parse_offer`, `parse_offers`, `get_apartment_id(s)`, `count_listing_items`) po kilku stabilnych nocach.
+- [ ] Przy upgradzie do Airflow 3: `schedule_interval` → `schedule`.
 - [ ] Usunięcie `apartments_silver_legacy` i kopii `*_backup_*` (po ok. miesiącu stabilnego dbt, połowa listopada 2026).
 
 **Etap 3: widoczny efekt**

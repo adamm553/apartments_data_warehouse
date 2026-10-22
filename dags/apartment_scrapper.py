@@ -7,7 +7,7 @@ from airflow.decorators import dag, task
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from apartments.cleansing import clean_offers
 from apartments.notifications import notify_success, notify_task_failure, send_telegram
-from apartments.parsing import parse_offers
+from apartments.parsing import parse_listing_items
 from apartments.quality import (
     MAX_EXAMPLES,
     check_offer_volume,
@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
         "retries": 1,
         "retry_delay": timedelta(minutes=5),
         "on_failure_callback": notify_task_failure,
+        "execution_timeout": timedelta(minutes=20),
     },
     tags=["etl", "python"],
     on_success_callback=notify_success,
@@ -47,10 +48,10 @@ def apartment_scrapper():
         return lista_mieszkan
 
     @task
-    def transform_data(htmls: list, **kwargs):
+    def transform_data(listings: list[dict], **kwargs):
         data_uruchomienia = kwargs.get("ds")
 
-        return parse_offers(htmls, data_uruchomienia)
+        return parse_listing_items(listings, data_uruchomienia)
 
     @task
     def load_data(dane: list):

@@ -3,6 +3,7 @@ import json
 import pytest
 from apartments import scraping
 from apartments.scraping import build_session, fetch_offers
+from otodom_data import listing_item
 
 
 class FakeResponse:
@@ -47,21 +48,25 @@ def offer_article(offer_id: str) -> str:
 
 
 def results_page(
-    offer_ids: list[str], total_pages: int, json_items: int | None = None
+    offer_ids: list[str], total_pages: int, investment_ids: list[str] | None = None
 ) -> str:
-    """Strona wyników jak z Otodom: `__NEXT_DATA__` (liczba stron + ogłoszenia) i <article> na każdą ofertę.
+    """Strona wyników jak z Otodom: `__NEXT_DATA__` (paginacja + ogłoszenia) i <article> na każdą ofertę.
 
-    `json_items` to liczba ogłoszeń w JSON-ie; domyślnie tyle, ile `offer_ids`. Inna wartość
-    symuluje stronę, na której HTML i JSON się różnią (np. 1 <article>, ale 72 ogłoszenia w JSON-ie).
+    Ogłoszenia w JSON-ie to pełne mieszkania z `listing_item` (ID z `offer_ids`) oraz
+    opcjonalnie inwestycje (`investment_ids`, `estate = INVESTMENT`), które scraper ma pominąć.
+    `<article>` zostają, żeby strona wyglądała jak prawdziwa (HTML i JSON naraz).
     """
-    if json_items is None:
-        json_items = len(offer_ids)
-    search_ads = {
-        "pagination": {"totalPages": total_pages},
-        "items": [{"slug": f"oferta-ID{i}"} for i in range(json_items)],
-    }
+    items = [listing_item(offer_id=offer_id) for offer_id in offer_ids]
+    items += [
+        listing_item(offer_id=offer_id, estate="INVESTMENT")
+        for offer_id in investment_ids or []
+    ]
+    search_ads = {"pagination": {"totalPages": total_pages}, "items": items}
     data = {"props": {"pageProps": {"data": {"searchAds": search_ads}}}}
-    next_data = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script>'
+    next_data = (
+        '<script id="__NEXT_DATA__" type="application/json">'
+        f"{json.dumps(data)}</script>"
+    )
     articles = "".join(offer_article(offer_id) for offer_id in offer_ids)
     return f"<html><body>{next_data}{articles}</body></html>"
 
@@ -93,11 +98,17 @@ def test_fetch_offers_fetches_all_pages(monkeypatch):
     )
 
     # Act
-    htmls, offer_count = fetch_offers(session=session)
+    items, offer_count = fetch_offers(session=session)
 
     # Assert
     assert offer_count == 5
-    assert len(htmls) == 5
+    assert {item["slug"].split("-ID")[-1] for item in items} == {
+        "a1",
+        "a2",
+        "b1",
+        "b2",
+        "c1",
+    }
 
 
 def test_fetch_offers_accepts_small_page(monkeypatch):
@@ -133,3 +144,40 @@ def test_fetch_offers_page_without_next_data_raises(monkeypatch):
     # Act & Assert
     with pytest.raises(ValueError, match="nie ma __NEXT_DATA__"):
         fetch_offers(session=session)
+
+
+def test_fetch_offers_skips_investment(monkeypatch):
+    """Oferta inwestycji jest pomijana"""
+    # Arrange
+    session = fake_otodom(
+        monkeypatch,
+        [
+            results_page(["a1"], total_pages=1, investment_ids=["i1"]),
+        ],
+    )
+
+    # Act
+    items, offer_count = fetch_offers(session=session)
+
+    # Assert
+    assert offer_count == 1
+    assert len(items) == 2
+
+
+def test_fetch_offers_duplicate_skipped(monkeypatch):
+    """Duplikat oferty jest pomijany"""
+    # Arrange
+    session = fake_otodom(
+        monkeypatch,
+        [
+            results_page(["a1"], total_pages=2),
+            results_page(["a1"], total_pages=2),
+        ],
+    )
+
+    # Act
+    items, offer_count = fetch_offers(session=session)
+
+    # Assert
+    assert offer_count == 1
+    assert {item["slug"].split("-ID")[-1] for item in items} == {"a1"}

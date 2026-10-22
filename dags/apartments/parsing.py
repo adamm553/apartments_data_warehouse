@@ -37,6 +37,17 @@ ROOM_MAPPING = {
     "TEN": 10,
 }
 
+LISTING_FIELDS = (
+    "slug",
+    "estate",
+    "title",
+    "totalPrice",
+    "roomsNumber",
+    "areaInSquareMeters",
+    "floorNumber",
+    "location",
+)
+
 
 def get_apartment_id(article) -> str | None:
     link_tag = article.find("a")
@@ -57,6 +68,12 @@ def get_apartment_ids(articles) -> set[str]:
         if apartment_id:
             ids.add(apartment_id)
     return ids
+
+
+def get_listing_id(item: dict) -> str:
+    """ID oferty z `slug` ogłoszenia (fragment po `-ID`)."""
+    bk = item["slug"].split("-ID")[-1]
+    return bk
 
 
 def parse_offer(html: str, ds: str) -> dict | None:
@@ -213,7 +230,7 @@ def parse_listing_item(item: dict, ds: str) -> dict | None:
 
     if item["estate"] != "FLAT":
         return None
-    bk = item["slug"].split("-ID")[-1]
+    bk = get_listing_id(item)
     street = item["location"]["address"]["street"]
     ulica = street["name"] if street else None
     locations = item["location"]["reverseGeocoding"]["locations"]
@@ -275,3 +292,8 @@ def parse_listing_items(items: list[dict], ds: str) -> list[dict]:
         flats.append(offer)
 
     return flats
+
+
+def slim_listing_item(item: dict) -> dict:
+    """..."""
+    return {key: item[key] for key in LISTING_FIELDS}
