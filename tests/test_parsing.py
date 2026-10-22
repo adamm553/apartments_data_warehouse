@@ -9,8 +9,10 @@ from apartments.parsing import (
     parse_listing_items,
     parse_offer,
     parse_offers,
+    slim_listing_item,
 )
 from bs4 import BeautifulSoup, Tag
+from otodom_data import listing_item
 
 # Przykładowa oferta z wszystkimi polami, które wyciąga parse_offer.
 # Cena za m² ("zł/m²") jest celowo dodana: parse_offer nie może jej pomylić z powierzchnią.
@@ -27,52 +29,6 @@ OFFER_HTML = (
     "<span>5 piętro</span>"
     "</article>"
 )
-
-
-def listing_item(
-    offer_id: str = "4DjOC",
-    estate: str = "FLAT",
-    title: str | None = "Apartament 4 pok. 87 m², widok na park",
-    price: float | None = 1179000,
-    rooms: str | None = "FOUR",
-    area: float | None = 87.34,
-    floor: str | None = "FIFTH",
-    street: str | None = "ul. Ceglana",
-    district: str | None = "Brynów",
-    city: str | None = "Katowice",
-) -> dict:
-    """Jedno ogłoszenie z `__NEXT_DATA__` w kształcie jak w prawdziwej odpowiedzi Otodom.
-
-    Wartość `None` odtwarza brak danych tak, jak wysyła go Otodom: `street=None` daje
-    `address.street = None`, `price=None` daje `totalPrice = None`, a `district=None`
-    lub `city=None` usuwa dany poziom z `reverseGeocoding.locations`.
-    """
-    locations = [{"locationLevel": "voivodeship", "name": "śląskie"}]
-    if city is not None:
-        locations.append({"locationLevel": "city_or_village", "name": city})
-    if district is not None:
-        locations.append({"locationLevel": "district", "name": district})
-    return {
-        "slug": f"mieszkanie-4-pok-katowice-ID{offer_id}",
-        "estate": estate,
-        "title": title,
-        "totalPrice": {"value": price, "currency": "PLN"}
-        if price is not None
-        else None,
-        "roomsNumber": rooms,
-        "areaInSquareMeters": area,
-        "floorNumber": floor,
-        "location": {
-            "address": {
-                "street": {"name": street, "number": None}
-                if street is not None
-                else None,
-                "city": None,
-                "province": None,
-            },
-            "reverseGeocoding": {"locations": locations},
-        },
-    }
 
 
 def make_article(html: str) -> Tag:
@@ -373,3 +329,28 @@ def test_get_listing_items_raises_without_next_data():
     """Strona bez __NEXT_DATA__ (np. captcha) to błąd strony, a nie pusta lista ofert."""
     with pytest.raises(ValueError, match="W stronie brakuje jsona"):
         get_listing_items("<html><body></body></html>")
+
+
+def test_slim_listing_items_returns_slim_list():
+    """Odchudzone ogłoszenie daje ten sam wynik parsowania co pełne."""
+    # Arrange
+    ds = "2026-10-22"
+    item = listing_item()
+
+    # Act
+    slim = slim_listing_item(item)
+
+    # Assert
+    assert parse_listing_item(slim, ds) == parse_listing_item(item, ds)
+
+
+def test_slim_listing_item_drops_unused_fields():
+    """Odchudzone ogłoszenie usuwa niepotrzebne klucze."""
+    # Arrange
+    item = {**listing_item(), "images": ["xd.jpg"]}
+
+    # Act
+    slim = slim_listing_item(item)
+
+    # Assert
+    assert "images" not in slim

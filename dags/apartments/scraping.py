@@ -2,11 +2,15 @@ import logging
 import time
 
 import requests
-from bs4 import BeautifulSoup, Tag
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
-from .parsing import count_listing_items, get_apartment_ids, get_pagination
+from .parsing import (
+    get_listing_id,
+    get_listing_items,
+    get_pagination,
+    slim_listing_item,
+)
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -45,11 +49,12 @@ def fetch_page(session: requests.Session, page: int) -> str:
 
 def fetch_offers(
     max_pages: int = MAX_PAGES, session: requests.Session | None = None
-) -> tuple[list[str], int]:
+) -> tuple[list[dict], int]:
+    """Pobiera ogłoszenia ze wszystkich stron wyników (JSON `__NEXT_DATA__`)."""
     logger.info("Start")
     if session is None:
         session = build_session()
-    lista_mieszkan: list[Tag] = []
+    lista_mieszkan: list[dict] = []
     seen_ids: set[str] = set()
 
     first_html = fetch_page(session, 1)
@@ -63,16 +68,19 @@ def fetch_offers(
 
     for page in range(1, total_pages + 1):
         html = first_html if page == 1 else fetch_page(session, page)
-        oferty = BeautifulSoup(html, "html.parser").find_all("article")
-
-        if count_listing_items(html) is None:
+        try:
+            items = get_listing_items(html)
+        except ValueError as e:
             raise ValueError(
-                f"Strona {page} nie ma __NEXT_DATA__. Możliwe przyczyny: captcha, blokada, zmiana strony Otodom."
-            )
+                f"Strona {page} nie ma __NEXT_DATA__. "
+                "Możliwe przyczyny: captcha, blokada, zmiana strony Otodom."
+            ) from e
 
-        lista_mieszkan.extend(oferty)
-        seen_ids.update(get_apartment_ids(oferty))
-        logger.info(f"Strona {page}/{total_pages}: {len(oferty)} artykułów.")
+        for item in items:
+            lista_mieszkan.append(slim_listing_item(item))
+            if item["estate"] == "FLAT":
+                seen_ids.add(get_listing_id(item))
+        logger.info(f"Strona {page}/{total_pages}: {len(items)} ogłoszeoń")
 
     total_items = pagination.get("totalItems")
     logger.info(f"Pobrano {len(seen_ids)} unikalnych ofert z {total_pages} stron.")
@@ -80,4 +88,4 @@ def fetch_offers(
         logger.info(
             f"Otodom deklaruje {total_items} ogłoszeń ({len(seen_ids) / total_items:.2%})"
         )
-    return [str(x) for x in lista_mieszkan], len(seen_ids)
+    return lista_mieszkan, len(seen_ids)
