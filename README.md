@@ -87,6 +87,19 @@ Nowe oferty, których aktualna wersja jest nadal pierwszą wersją (niezmienione
 
 Kolumny: `bk`, `tytul`, `cena`, `powierzchnia`, `dzielnica`, `pierwsza_data_dodania`. Widok **nie filtruje po dacie**: filtr `pierwsza_data_dodania = ds` nakłada task `send_recommendations`.
 
+### `gold_price_changes` (widok, model dbt)
+Jeden wiersz = jedna zmiana ceny oferty (klucz: `bk` + `data_zmiany`; ta sama oferta może mieć kilka zmian). Liczony z historii `apartments_silver` funkcją okna `lag(cena) over (partition by bk order by dbt_valid_from)`: każda wersja oferty jest porównywana z poprzednią wersją tej samej oferty.
+
+Kolumny: `bk`, `tytul`, `dzielnica`, `data_zmiany` (`dbt_valid_from` wersji z nową ceną), `cena` (po zmianie), `poprzednia_cena`, `roznica_cen`, `roznica_cen_procentowo`.
+
+Reguły:
+- pominięte fantomowe klucze (`length(bk) <> 5`, patrz „Znane ograniczenia”): dawały fałszywe „zmiany” (13 na 5 kluczach),
+- pominięte przejścia z/na „zapytaj o cenę” (`NULL`) i pierwsza wersja oferty (brak poprzedniej ceny),
+- wersje powstałe z innych powodów (zmiana tytułu, zniknięcie i powrót oferty) nie są zmianami ceny i nie trafiają do modelu,
+- zmiany o 1 zł zostają: to realne obniżki (np. 400 000 → 399 999), nie artefakty.
+
+Widok **nie filtruje po dacie**: trzyma całą historię zmian, a raporty filtrują po `data_zmiany`. Testy: `unique_combination_of_columns` (`bk`, `data_zmiany`), `expression_is_true` (`cena <> poprzednia_cena`), `not_null` na kluczu i cenach. Stan na 23.10.2026: 309 zmian w 277 ofertach, 74% to obniżki, średnio -1,63%.
+
 ## Taski DAG-a `apartment_scrapper`
 
 | Task | Opis |
@@ -428,7 +441,7 @@ Raporty liczące średnie (np. cena za m² per dzielnica) powinny te przypadki o
 - `clean_street` usuwa tylko prefiks `ul.`; aleje (`al.`), place (`pl.`) i osiedla (`os.`) zachowują prefiks, więc ta sama ulica może pojawić się w dwóch wariantach, jeśli Otodom zapisze ją niespójnie.
 - Tekst `"Brak danych"` jest zapisywany w `parse_offer` i rozpoznawany w `clean_floor` (ten sam literał w dwóch modułach). Planowane: wspólna stała.
 - Oferty inwestycji deweloperskich (zakresy typu „40-65 m²”, „2-4 pokoje”) są odrzucane w stagingu — wymagają innego sposobu scrapowania. Planowane: pobieranie ich z osobnego źródła (rynek pierwotny) jako ćwiczenie integracji danych z wielu źródeł.
-- Kolejne raporty gold: najdłużej wiszące oferty, zmiany cen (z pominięciem fantomowych kluczy o długości innej niż 5).
+- Kolejne raporty gold: najdłużej wiszące oferty; zmiany cen są w `gold_price_changes` (raport/wykres na nich do zrobienia).
 
 ## Roadmapa
 
@@ -454,7 +467,7 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 - [ ] Usunięcie `apartments_silver_legacy` i kopii `*_backup_*` (po ok. miesiącu stabilnego dbt, połowa listopada 2026).
 
 **Etap 3: widoczny efekt**
-- [ ] Model gold: zmiany cen ofert (na historii SCD2).
+- [x] Model gold: zmiany cen ofert na historii SCD2 (`gold_price_changes`, 23.10.2026).
 - [ ] Model gold: czas wiszenia oferty per dzielnica.
 - [ ] Dashboard (np. Metabase albo Streamlit) na warstwie gold, zrzut ekranu w README.
 
