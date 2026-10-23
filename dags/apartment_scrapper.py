@@ -6,6 +6,7 @@ import pandas as pd
 from airflow.decorators import dag, task
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from apartments.cleansing import clean_offers
+from apartments.loading import replace_bronze_day
 from apartments.notifications import notify_success, notify_task_failure, send_telegram
 from apartments.parsing import parse_listing_items
 from apartments.quality import (
@@ -54,29 +55,17 @@ def apartment_scrapper():
         return parse_listing_items(listings, data_uruchomienia)
 
     @task
-    def load_data(dane: list):
+    def load_data(dane: list, **kwargs):
+        data_uruchomienia = kwargs.get("ds")
         dane_do_bazy = [tuple(x.values()) for x in dane]
         hook = PostgresHook(postgres_conn_id="my_postgres_conn")
         bronze_create = load_sql("bronze_create.sql")
         hook.run(bronze_create)
-        hook.insert_rows(
-            table="apartments_bronze",
-            rows=dane_do_bazy,
-            replace=True,
-            replace_index=["BK", "data_dodania"],
-            target_fields=[
-                "BK",
-                "tytul",
-                "cena",
-                "pokoje",
-                "powierzchnia",
-                "ulica",
-                "dzielnica",
-                "miasto",
-                "piętro",
-                "data_dodania",
-            ],
-        )
+        conn = hook.get_conn()
+        try:
+            replace_bronze_day(conn, dane_do_bazy, data_uruchomienia)
+        finally:
+            conn.close()
 
     @task
     def sanity_check_bronze(**kwargs):
