@@ -43,3 +43,44 @@ models:
         description: "Dzielnica Katowic z adresu oferty."
       - name: pierwsza_data_dodania
         description: "Data pierwszego pojawienia się oferty w historii. Po tej kolumnie task send_recommendations wybiera oferty z dnia ds."
+  - name: gold_price_changes
+    description: >
+      Oferty, które zmieniły swoją cenę. Dane są pobierane z `apartments_silver`.
+      Posiada kolumny `bk`, `data_zmiany`, `cena`, `poprzednia_cena`, `roznica_cen` i `roznica_cen_procentowo`.
+      Kolumny `roznica_cen` i `roznica_cen_procentowo` są liczone dla każdej zmiany jaka wystąpiła.
+      Oferty fantomowe są pomijane (długość bk inna niż 5). Nie bierze pod uwagę pierwszego
+      wystąpienia ofery.
+    data_tests:
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "cena <> poprzednia_cena"
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - bk
+              - data_zmiany
+    columns:
+      - name: bk
+        description: "Identyfikator oferty z Otodom (business key)."
+        data_tests:
+          - not_null
+      - name: tytul
+        description: "Tytuł oferty z Otodom"
+      - name: dzielnica
+        description: "Dzielnica Katowic z adresu oferty."
+      - name: data_zmiany
+        description: data zmiany rekordu w hurtowni.
+        data_tests:
+          - not_null
+      - name: cena
+        description: cena mieszkania w dniu pojawienia się rekordu w hurtowni.
+        data_tests:
+          - not_null
+      - name: poprzednia_cena
+        description: cena mieszkania w poprzednim, zamkniętym wpisie w hurtowni.
+        data_tests:
+          - not_null
+      - name: roznica_cen
+        description: różnica pomiędzy akutalną i poprzednią ceną.
+      - name: roznica_cen_procentowo
+        description: różnica pomiędzy akutalną i poprzednią ceną podana w procentach.
