@@ -5,7 +5,7 @@ with wersje as (
       dzielnica,
       dbt_valid_from as data_zmiany,
       cena,
-      lag(cena) over (partition by bk order by dbt_valid_from) as poprzednia_cena
+      lag(cena) over (partition by bk order by dbt_valid_from, dbt_valid_to) as poprzednia_cena
   from {{ ref("apartments_silver") }}
   where length(bk) = 5
 ),
