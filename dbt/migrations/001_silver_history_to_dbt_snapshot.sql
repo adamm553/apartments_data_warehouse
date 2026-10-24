@@ -1,4 +1,4 @@
--- Plik służy do migracji danych ze zwykłej tabeli apartments_silver do snapshota apartments_silver_dbt. Snapshot utworzony został dnia 08.10.2026. 
+-- Plik służy do migracji danych ze zwykłej tabeli apartments_silver do snapshota apartments_silver_dbt. Snapshot utworzony został dnia 08.10.2026.
 -- Pomijane są wersje o zerowej długości (valid_from = valid_to), powstałe przy
 -- ponownym uruchomieniu DAG-a tego samego dnia. Przedział [d, d) nie obejmuje
 -- żadnego dnia, więc te wersje nie są widoczne w zapytaniach o stan na dany dzień.
@@ -8,11 +8,11 @@ insert into apartments_silver_dbt (bk, tytul, cena, pokoje, powierzchnia, ulica,
   select bk, tytul, cena, pokoje, powierzchnia, ulica, dzielnica, miasto, piętro, md5(
   coalesce(cast(bk as varchar), '') || '|' ||
   coalesce(cast(valid_from::timestamp as varchar), '')
-), valid_from::timestamp, valid_from::timestamp, valid_to::timestamp   
+), valid_from::timestamp, valid_from::timestamp, valid_to::timestamp
 from apartments_silver
 where valid_from < valid_to;
 
-select 
+select
     (select count(*) from apartments_silver where valid_from < valid_to) as oczekiwane_wiersze,
     (select count(*) from apartments_silver_dbt) as snapshot_wiersze,
     (select count(*) from apartments_silver where valid_from >= valid_to) as pominiete,

@@ -14,7 +14,7 @@ sources:
           przy każdym uruchomieniu. Jeden wiersz to jedna oferta.
         data_tests:
           - dbt_utils.expression_is_true:
-              arguments: 
+              arguments:
                 expression: "LENGTH(bk) = 5"
               config:
                 severity: warn
@@ -44,7 +44,7 @@ sources:
             description: "Powierzchnia w m2. W przypadku braku powierzchni wartość NULL."
             data_tests:
               - dbt_utils.accepted_range:
-                  arguments: 
+                  arguments:
                     min_value: 10
                     max_value: 250
                   config:
@@ -80,12 +80,12 @@ sources:
                       alert: "Ponad 2% ofert bez liczby pokoi, możliwa zmiana HTML na Otodom"
           - name: piętro
             description: >
-              Numer piętra. W przypadku wartości Parter przypisuje wartość 0. 
+              Numer piętra. W przypadku wartości Parter przypisuje wartość 0.
               W przypadku braku danych o piętrze przypisywana jest wartość -1.
               W przypadku wartości 10+ przypisywana jest wartość 10.
             data_tests:
               - dbt_utils.accepted_range:
-                  arguments: 
+                  arguments:
                     min_value: -1
                     max_value: 10
                   config:
@@ -95,9 +95,8 @@ sources:
           - name: bk
             description: >
               Wartość bk domyślnie powinna posiadać długość 5.
-              W niektórych przypadkach przypisywana jest inna 
+              W niektórych przypadkach przypisywana jest inna
               wartość, wynikająca z różnych przyczyn.
               Przykładowe błędne bk: 9P5lkd, 11570394.
               Wartości te mogą być wynikiem z inwestycji albo
               promowanych ofert. (stan na 21.10)
-            
