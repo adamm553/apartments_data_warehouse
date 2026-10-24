@@ -7,3 +7,4 @@ ruff==0.16.10
 mypy==2.4.0
 pandas-stubs==2.1.4.231227 # wersja zainstalowana w konterze
 numpy==1.26.4 # wersja zainstalowana w konterze
+pre-commit==4.7.0

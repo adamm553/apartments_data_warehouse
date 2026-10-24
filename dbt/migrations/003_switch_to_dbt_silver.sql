@@ -14,9 +14,9 @@ drop view if exists gold_new_offers_by_district_dbt;
 drop view if exists gold_recommended_offers_dbt;
 
 select table_name, table_type
-from information_schema.tables 
+from information_schema.tables
 where table_schema = 'public'
   and (table_name like 'apartments_silver%' or table_name like 'gold%')
 order by table_name;
 
-select count(dbt_valid_from) from apartments_silver; 
+select count(dbt_valid_from) from apartments_silver;

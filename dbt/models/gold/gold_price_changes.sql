@@ -10,7 +10,7 @@ with wersje as (
   where length(bk) = 5
 ),
 zmiany as (
-  select 
+  select
       *,
       cena - poprzednia_cena as roznica_cen,
       round((100.0 * (cena - poprzednia_cena) / nullif(poprzednia_cena, 0))::NUMERIC, 2) as roznica_cen_procentowo

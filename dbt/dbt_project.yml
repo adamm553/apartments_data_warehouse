@@ -33,7 +33,7 @@ models:
   apartments:
     gold:
       +materialized: view
-      
+
 
 vars:
   recommended_min_price: 350000

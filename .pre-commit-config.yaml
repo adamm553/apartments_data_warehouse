@@ -1,0 +1,24 @@
+# Sprawdzenia uruchamiane automatycznie przy każdym `git commit` (tylko na commitowanych plikach).
+# Instalacja: pip install -r requirements-dev.txt && pre-commit install
+# Ręcznie na całym repo: pre-commit run --all-files
+repos:
+  # Ruff w tej samej wersji co w requirements-dev.txt i w CI.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.10
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+        files: ^(dags|tests)/
+      - id: ruff-format
+        files: ^(dags|tests)/
+
+  # Higiena plików.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]  # dwie spacje na końcu linii to w Markdownie złamanie wiersza
+      - id: check-yaml
+      - id: check-added-large-files  # domyślnie blokuje pliki > 500 kB (np. zapisane strony Otodom)
+      - id: check-merge-conflict

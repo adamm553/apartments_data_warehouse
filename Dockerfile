@@ -1,5 +1,5 @@
 FROM apache/airflow:2.10.1
-USER root 
+USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 RUN python -m venv /opt/dbt_venv && chown -R airflow: /opt/dbt_venv
 USER airflow

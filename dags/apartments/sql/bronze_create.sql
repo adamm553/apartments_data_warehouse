@@ -10,5 +10,5 @@ CREATE TABLE IF NOT EXISTS apartments_bronze (
     miasto varchar,
     piętro varchar,
     data_dodania timestamp,
-    UNIQUE(BK, data_dodania) 
+    UNIQUE(BK, data_dodania)
 );

@@ -9,13 +9,13 @@ snapshots:
       ręcznym uruchomieniu bez `run_date` aktualny czas. Zastąpił ręczne SCD2
       (zachowane jako tabela `apartments_silver_legacy`) 15.10.2026.
     relation: source('otodom', 'stg_apartments')
-    config: 
+    config:
       unique_key: bk
       strategy: check
       check_cols: [cena, tytul, pokoje, powierzchnia, ulica, dzielnica, miasto, piętro]
       hard_deletes: invalidate
       dbt_valid_to_current: "'9999-12-31'::timestamp"
-    columns: 
+    columns:
       - name: bk
         description: "Identyfikator oferty z Otodom (business key). Ta sama oferta ma tyle wierszy, ile wersji."
         data_tests:
