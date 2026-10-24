@@ -88,7 +88,7 @@ Nowe oferty, których aktualna wersja jest nadal pierwszą wersją (niezmienione
 Kolumny: `bk`, `tytul`, `cena`, `powierzchnia`, `dzielnica`, `pierwsza_data_dodania`. Widok **nie filtruje po dacie**: filtr `pierwsza_data_dodania = ds` nakłada task `send_recommendations`.
 
 ### `gold_price_changes` (widok, model dbt)
-Jeden wiersz = jedna zmiana ceny oferty (klucz: `bk` + `data_zmiany`; ta sama oferta może mieć kilka zmian). Liczony z historii `apartments_silver` funkcją okna `lag(cena) over (partition by bk order by dbt_valid_from)`: każda wersja oferty jest porównywana z poprzednią wersją tej samej oferty.
+Jeden wiersz = jedna zmiana ceny oferty (klucz: `bk` + `data_zmiany`; ta sama oferta może mieć kilka zmian). Liczony z historii `apartments_silver` funkcją okna `lag(cena) over (partition by bk order by dbt_valid_from, dbt_valid_to)`: każda wersja oferty jest porównywana z poprzednią wersją tej samej oferty. `dbt_valid_to` rozstrzyga remis przy wersjach o zerowej długości (dwie wersje z tym samym `dbt_valid_from`, np. po dwóch runach tego samego dnia): wersja `[d, d)` była wcześniejsza. Bez tego Postgres może ułożyć remisujące wiersze w dowolnej kolejności i zwrócić fałszywe zmiany (np. 615 → 650 → 615 tego samego dnia); tak test `unique_combination_of_columns` wykrył błąd 24.10.2026.
 
 Kolumny: `bk`, `tytul`, `dzielnica`, `data_zmiany` (`dbt_valid_from` wersji z nową ceną), `cena` (po zmianie), `poprzednia_cena`, `roznica_cen`, `roznica_cen_procentowo`.
 
