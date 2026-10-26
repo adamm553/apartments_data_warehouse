@@ -49,115 +49,10 @@ LISTING_FIELDS = (
 )
 
 
-def get_apartment_id(article) -> str | None:
-    link_tag = article.find("a")
-    if not link_tag:
-        return None
-    href = link_tag.get("href", "")
-    if "-ID" in href:
-        apartment_id = href.split("-ID")[-1]
-        if apartment_id:
-            return apartment_id
-    return None
-
-
-def get_apartment_ids(articles) -> set[str]:
-    ids = set()
-    for article in articles:
-        apartment_id = get_apartment_id(article)
-        if apartment_id:
-            ids.add(apartment_id)
-    return ids
-
-
 def get_listing_id(item: dict) -> str:
     """ID oferty z `slug` ogłoszenia (fragment po `-ID`)."""
     bk = item["slug"].split("-ID")[-1]
     return bk
-
-
-def parse_offer(html: str, ds: str) -> dict | None:
-    """Parsuje HTML jednej oferty do słownika. Zwraca None, gdy oferta nie ma ID albo ma niepełny adres."""
-    soup = BeautifulSoup(html, "html.parser")
-
-    bk = get_apartment_id(soup)
-    if bk is None:
-        return None
-
-    cena = None
-    pokoje = None
-    powierzchnia = None
-    tytul = None
-    roz_adres = []
-
-    price_span = soup.find("span", attrs={"data-sentry-element": "MainPrice"})
-    if price_span:
-        cena = price_span.get_text(strip=True)
-
-    rooms = soup.find("span", string=lambda t: t and "pok" in t)
-    if rooms:
-        pokoje = rooms.get_text(strip=True)
-
-    area = soup.find("span", string=lambda t: t and "m²" in t and "zł" not in t)
-    if area:
-        powierzchnia = area.get_text(strip=True)
-
-    address = soup.find("p", attrs={"data-sentry-component": "Address"})
-    if address:
-        adres = address.get_text(strip=True)
-        roz_adres = [part.strip() for part in adres.split(",")]
-
-    if len(roz_adres) < 3:
-        logger.warning(f"Pomijam ofertę {bk}: niepełny adres {roz_adres}")
-        return None
-
-    if len(roz_adres) == 4:
-        ulica = roz_adres[-4]
-    else:
-        ulica = None
-
-    floor_tag = soup.find("span", string=lambda t: t and "piętro" in t)
-
-    if floor_tag:
-        pietro = floor_tag.get_text(strip=True)
-    else:
-        parter_tag = soup.find("span", string=lambda t: t and "parter" in t.lower())
-        pietro = parter_tag.get_text(strip=True) if parter_tag else "Brak danych"
-
-    title_tag = soup.find("p", attrs={"data-cy": "listing-item-title"})
-    if title_tag:
-        tytul = title_tag.get_text(strip=True)
-
-    return {
-        "ID": bk,
-        "Tytuł": tytul,
-        "Cena": cena,
-        "Pokoje": pokoje,
-        "Powierzchnia": powierzchnia,
-        "Ulica": ulica,
-        "Dzielnica": roz_adres[-3],
-        "Miasto": roz_adres[-2],
-        "Piętro": pietro,
-        "Data dodania": ds,
-    }
-
-
-def parse_offers(htmls: list[str], ds: str) -> list[dict]:
-    """Parsuje HTML wielu ofert do listy słowników. Duplikaty są pomijane. Zwraca pustą listę, gdy nie ma żadnych wartości."""
-    offers = []
-    seen_ids = set()
-    for html in htmls:
-        offer = parse_offer(html, ds)
-        if offer is None:
-            continue
-
-        if offer["ID"] in seen_ids:
-            logger.info(f"Oferta {offer['ID']} jest juz w zbiorze")
-            continue
-        seen_ids.add(offer["ID"])
-        offers.append(offer)
-
-    return offers
 
 
 def _load_next_data(html: str) -> dict | None:
@@ -188,16 +83,6 @@ def get_pagination(html: str) -> dict:
     return data["props"]["pageProps"]["data"]["searchAds"]["pagination"]
 
 
-def count_listing_items(html: str) -> int | None:
-    """Liczba ogłoszeń w `__NEXT_DATA__`; None, gdy strona nie ma tego JSON-a"""
-
-    data = _load_next_data(html)
-    if data is None:
-        return None
-
-    return len(data["props"]["pageProps"]["data"]["searchAds"]["items"])
-
-
 def get_listing_items(html: str) -> list[dict]:
     """Zwraca listę ogłoszeń (`searchAds.items`) z JSON-a `__NEXT_DATA__` strony wyników.
 
@@ -213,11 +98,11 @@ def get_listing_items(html: str) -> list[dict]:
 
 
 def parse_listing_item(item: dict, ds: str) -> dict | None:
-    """Zamienia jedno ogłoszenie z `__NEXT_DATA__` na słownik w formacie `parse_offer`.
+    """Zamienia jedno ogłoszenie z `__NEXT_DATA__` na słownik w formacie wiersza bronze.
 
-    Te same klucze w tej samej kolejności (od niej zależy `load_data`) i wartości, które
-    `clean_*` w stagingu przetwarza tak jak tekst z HTML-a. Dzięki temu bronze, staging
-    i historia SCD2 nie zmieniają się przy przejściu z HTML-a na JSON:
+    Klucze w kolejności kolumn bronze (od niej zależy `load_data`), a wartości takie, jakie
+    `clean_*` w stagingu przetwarzał przy dawnym parserze HTML (usuniętym 26.10.2026), żeby
+    przejście z HTML-a na JSON nie zmieniło stagingu ani historii SCD2:
     - brak piętra → "Brak danych" (`clean_floor` → -1; liczba -1 w bronze dałaby 1),
     - ulica bez `clean_street` (bronze przechowuje surowe dane),
     - `Data dodania` = `ds` (data runu), a nie data dodania ogłoszenia.
@@ -225,7 +110,7 @@ def parse_listing_item(item: dict, ds: str) -> dict | None:
     Returns:
         Słownik oferty albo None, gdy ogłoszenie nie jest mieszkaniem (`estate != "FLAT"`,
         np. inwestycja z zakresem metrażu) lub nie ma dzielnicy albo miasta
-        (odpowiednik niepełnego adresu w `parse_offer`).
+        (takie oferty pomijał też dawny parser HTML).
     """
 
     if item["estate"] != "FLAT":
@@ -273,7 +158,7 @@ def parse_listing_item(item: dict, ds: str) -> dict | None:
 
 
 def parse_listing_items(items: list[dict], ds: str) -> list[dict]:
-    """Zamienia listę ogłoszeń z `__NEXT_DATA__` na listę słowników jak `parse_offers`.
+    """Zamienia listę ogłoszeń z `__NEXT_DATA__` na listę słowników w formacie wiersza bronze.
 
     Pomija ogłoszenia, dla których `parse_listing_item` zwraca None, oraz duplikaty po ID
     (ta sama oferta może pojawić się na kilku stronach wyników). Pusta lista, gdy nic nie zostało.

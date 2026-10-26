@@ -11,7 +11,6 @@ class FakeResponse:
 
     def __init__(self, html: str):
         self.text = html
-        self.content = html.encode()
 
     def raise_for_status(self) -> None:
         pass
@@ -42,19 +41,13 @@ def fake_otodom(monkeypatch, pages: list[str]) -> FakeSession:
     return FakeSession(pages)
 
 
-def offer_article(offer_id: str) -> str:
-    """Minimalny <article> z linkiem do oferty, z którego `get_apartment_id` wyciągnie ID."""
-    return f'<article><a href="/pl/oferta/mieszkanie-ID{offer_id}">x</a></article>'
-
-
 def results_page(
     offer_ids: list[str], total_pages: int, investment_ids: list[str] | None = None
 ) -> str:
-    """Strona wyników jak z Otodom: `__NEXT_DATA__` (paginacja + ogłoszenia) i <article> na każdą ofertę.
+    """Strona wyników jak z Otodom: HTML z JSON-em `__NEXT_DATA__` (paginacja + ogłoszenia).
 
-    Ogłoszenia w JSON-ie to pełne mieszkania z `listing_item` (ID z `offer_ids`) oraz
-    opcjonalnie inwestycje (`investment_ids`, `estate = INVESTMENT`), które scraper ma pominąć.
-    `<article>` zostają, żeby strona wyglądała jak prawdziwa (HTML i JSON naraz).
+    Ogłoszenia to pełne mieszkania z `listing_item` (ID z `offer_ids`) oraz opcjonalnie
+    inwestycje (`investment_ids`, `estate = INVESTMENT`), które scraper zbiera, a parser pomija.
     """
     items = [listing_item(offer_id=offer_id) for offer_id in offer_ids]
     items += [
@@ -67,8 +60,7 @@ def results_page(
         '<script id="__NEXT_DATA__" type="application/json">'
         f"{json.dumps(data)}</script>"
     )
-    articles = "".join(offer_article(offer_id) for offer_id in offer_ids)
-    return f"<html><body>{next_data}{articles}</body></html>"
+    return f"<html><body>{next_data}</body></html>"
 
 
 def test_build_session_retries_config():
