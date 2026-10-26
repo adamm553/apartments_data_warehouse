@@ -106,7 +106,7 @@ Widok **nie filtruje po dacie**: trzyma całą historię zmian, a raporty filtru
 |---|---|
 | `extract_data` | Wywołuje `scraping.fetch_offers()`. Zwraca (XCom `return_value`) listę odchudzonych ogłoszeń z JSON-a `__NEXT_DATA__` (tylko pola potrzebne parserowi; ok. 2600 na run, razem z inwestycjami i duplikatami), a liczbę unikalnych mieszkań zapisuje do XCom pod kluczem `offer_count`. `execution_timeout` 20 min (normalnie ok. 9 min), ustawiony w `default_args` dla wszystkich tasków: zawieszony task kończy się czytelnym timeoutem. |
 | `transform_data` | Wywołuje `parsing.parse_listing_items(listings, ds)`: zamienia ogłoszenia na słowniki w formacie dawnego parsera HTML (te same klucze i kolejność), pomija inwestycje, ogłoszenia bez dzielnicy lub miasta i duplikaty. Wartości zostają surowe (np. liczby z JSON-a, „Brak danych” przy braku piętra) — konwersja typów dzieje się w `create_staging_table`. |
-| `load_data` | Zapisuje oferty do `apartments_bronze` (upsert po `bk` + data). |
+| `load_data` | Zapisuje oferty z dnia `ds` do `apartments_bronze` **idempotentnie**: `loading.offers_to_bronze_rows` buduje krotki po nazwach kluczy, a `loading.replace_bronze_day` w jednej transakcji usuwa wszystkie wiersze z `data_dodania = ds` i wstawia nowe (delete-insert). Ponowny run tego samego dnia (np. *Clear* albo ręczne uruchomienie) zastępuje dane zamiast je dokładać; awaria w trakcie wycofuje całą transakcję. Wcześniej (do 23.10.2026) upsert po `bk` + data zostawiał w bronze wiersze z poprzednich runów tego samego dnia. |
 | `sanity_check_bronze` | Sanity check liczby ofert: porównuje liczbę ofert w bronze z dnia `ds` ze średnią dzienną z 7 poprzednich dni (`sql/bronze_volume_check.sql` + `quality.check_offer_volume`). Poniżej 50% średniej rzuca `ValueError` i zatrzymuje cały dalszy pipeline (staging i dbt), żeby awaria scrapera nie zamknęła ofert w historii SCD2. Brak historii z 7 dni = check pominięty z ostrzeżeniem. |
 | `create_staging_table` | Czyta snapshot z bieżącego dnia z bronze, wywołuje `cleansing.clean_offers(df)` (filtry + konwersja typów) i zapisuje wynik do `stg_apartments`. |
 | `dbt_deps` | `dbt deps`: pobiera paczki dbt (`dbt_utils`) według `package-lock.yml`. |
@@ -139,9 +139,12 @@ dags/
     ├── parsing.py            parsowanie ogłoszeń z JSON-a __NEXT_DATA__ do słowników (surowe wartości)
     ├── cleansing.py          czyszczenie danych do stagingu (tekst → liczby)
     ├── quality.py            checki jakości danych (sanity check liczby ofert)
+    ├── loading.py            idempotentny zapis do bronze (delete-insert w transakcji)
     ├── sql_loader.py         wczytywanie zapytań z katalogu sql/
     └── sql/                  zapytania SQL warstwy bronze
         ├── bronze_create.sql
+        ├── bronze_delete_day.sql
+        ├── bronze_insert.sql
         └── bronze_volume_check.sql
 dbt/                          projekt dbt: snapshot silver, modele gold, testy danych, migracje
 ```
@@ -211,6 +214,16 @@ Zapytania SQL leżą w osobnych plikach `.sql` (podświetlanie składni, można 
 | `find_failed_tests(run_results, manifest) -> list[dict]` | Łączy artefakty dbt po `unique_id` i zwraca testy o statusie `warn`/`fail`/`error` jako słowniki `description` (z `config.meta.alert`, zapasowo nazwa testu), `status`, `failures`, `relation_name`. Wpisy inne niż testy (np. modele po błędzie `dbt run`, `unique_id` bez prefiksu `test.`) pomija: ich awarię zgłasza alert taska, a przykładowe wiersze można pobrać tylko z tabel testów. Pusta lista, gdy wszystko przeszło. |
 | `collect_failed_tests(target_dirs) -> list[dict]` | Dla każdego katalogu artefaktów dbt (`--target-path`) wczytuje `run_results.json` i `manifest.json` i woła `find_failed_tests`; łączy wyniki w kolejności katalogów (najpierw staging). Katalog bez `run_results.json` pomija z `WARNING` w logu, ze ścieżką, żeby brak plików (np. dbt padł przed zapisem, zła ścieżka) nie wyglądał jak „wszystkie testy przeszły”. |
 | `format_quality_report(ds, problems, examples, max_examples=MAX_EXAMPLES) -> str` | Składa wiadomość: nagłówek z datą i liczbą problemów, dla każdego problemu opis, status i liczba wierszy oraz najwyżej `max_examples` linków do ofert (tylko wiersze z `bk`). Przycina do `MAX_TELEGRAM_LENGTH` (4096, limit Telegrama) i kończy znakiem `…`, jeśli ucięto. |
+### `apartments/loading.py`
+
+| Element | Opis |
+|---|---|
+| `BRONZE_KEYS` | Klucze słownika z `parse_listing_item` w kolejności kolumn w `sql/bronze_insert.sql`. Obie listy muszą się zgadzać. |
+| `offers_to_bronze_rows(offers) -> list[tuple]` | Buduje krotki do `INSERT` po nazwach kluczy (`BRONZE_KEYS`), więc kolejność kluczy w słowniku nie ma znaczenia. Brak klucza → `KeyError` (zamiast cichego przesunięcia wartości do złych kolumn, które przyjęłyby tekstowe kolumny bronze). |
+| `replace_bronze_day(conn, rows, ds) -> None` | W jednej transakcji psycopg2 (`with conn:`): `DELETE` dnia `ds` (`sql/bronze_delete_day.sql`), potem `executemany` z `sql/bronze_insert.sql`. Sukces = commit, wyjątek = rollback (bronze bez zmian) i wyjątek leci dalej do Airflow. Połączenie zamyka wywołujący (`load_data`, `finally`). |
+
+Testy w `tests/test_loading.py` używają `tests/fake_db.FakeConnection`, które zapisuje wykonane operacje (`execute`, `executemany`, `commit`/`rollback`) zamiast łączyć się z bazą: sprawdzają kolejność (najpierw `DELETE`, potem `INSERT`), commit przy sukcesie i rollback bez commita przy awarii `INSERT`.
+
 ### `apartments/notifications.py`
 
 | Funkcja | Opis |
@@ -432,7 +445,6 @@ Raporty liczące średnie (np. cena za m² per dzielnica) powinny te przypadki o
 - Do `apartments_bronze` trafiają też dane z runów zatrzymanych później przez sanity check (np. 150 ofert z 17.10.2026). Zaniżają one średnią z 7 dni używaną przez sanity check (20.10.2026: średnia 1659 przy ok. 2200 ofert dziennie).
 - Kilka runów z tym samym `ds`: jeśli oferta zmieni się między nimi, snapshot tworzy wersję o zerowej długości (`dbt_valid_from = dbt_valid_to`), niewidoczną w zapytaniach o stan na dany dzień. Taka wersja ma ten sam `dbt_scd_id` co następna, więc przy kolejnej zmianie oferty dbt zaktualizuje `dbt_valid_to` w obu wierszach. Unikać wielokrotnych runów tego samego dnia; ewentualne wersje zerowe można usunąć jak w migracji 002.
 - `apartments_silver_legacy` i kopie `*_backup_*` do usunięcia po okresie stabilnego działania dbt.
-- `load_data` wstawia `tuple(oferta.values())`, czyli zależy od **kolejności kluczy** w słowniku z `parse_listing_item` (musi odpowiadać kolejności kolumn w `INSERT`). Testy tego nie wychwycą, bo `==` na słownikach ignoruje kolejność. Planowane: odwoływanie się do kluczy po nazwie.
 - `clean_street` usuwa tylko prefiks `ul.`; aleje (`al.`), place (`pl.`) i osiedla (`os.`) zachowują prefiks, więc ta sama ulica może pojawić się w dwóch wariantach, jeśli Otodom zapisze ją niespójnie.
 - Tekst `"Brak danych"` jest zapisywany w `parse_listing_item` i rozpoznawany w `clean_floor` (ten sam literał w dwóch modułach). Planowane: wspólna stała.
 - Oferty inwestycji deweloperskich (zakresy typu „40-65 m²”, „2-4 pokoje”) są odrzucane w stagingu — wymagają innego sposobu scrapowania. Planowane: pobieranie ich z osobnego źródła (rynek pierwotny) jako ćwiczenie integracji danych z wielu źródeł.
