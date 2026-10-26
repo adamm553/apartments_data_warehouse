@@ -6,7 +6,7 @@ import pandas as pd
 from airflow.decorators import dag, task
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from apartments.cleansing import clean_offers
-from apartments.loading import replace_bronze_day
+from apartments.loading import offers_to_bronze_rows, replace_bronze_day
 from apartments.notifications import notify_success, notify_task_failure, send_telegram
 from apartments.parsing import parse_listing_items
 from apartments.quality import (
@@ -57,7 +57,7 @@ def apartment_scrapper():
     @task
     def load_data(dane: list, **kwargs):
         data_uruchomienia = kwargs.get("ds")
-        dane_do_bazy = [tuple(x.values()) for x in dane]
+        dane_do_bazy = offers_to_bronze_rows(dane)
         hook = PostgresHook(postgres_conn_id="my_postgres_conn")
         bronze_create = load_sql("bronze_create.sql")
         hook.run(bronze_create)

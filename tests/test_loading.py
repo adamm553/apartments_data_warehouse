@@ -1,6 +1,8 @@
 import pytest
-from apartments.loading import replace_bronze_day
+from apartments.loading import BRONZE_KEYS, offers_to_bronze_rows, replace_bronze_day
+from apartments.parsing import parse_listing_item
 from fake_db import FakeConnection
+from otodom_data import listing_item
 
 ROWS = [
     (
@@ -56,3 +58,27 @@ def test_replace_bronze_day_rolls_back_when_insert_fails():
 
     operations = [entry[0] for entry in conn.log]
     assert operations == ["execute", "rollback"]
+
+
+def test_offers_to_bronze_rows_reversed_dict_returns_correct_values():
+    """Słownik w odwróconej kolejności zwraca listę krotek w dobrej kolejności."""
+    # Arrange
+    offer = parse_listing_item(listing_item(), "2026-10-26")
+    shuffled = dict(reversed(list(offer.items())))
+
+    # Act
+    result = offers_to_bronze_rows([shuffled])
+
+    # Assert
+    assert result == [tuple(offer[key] for key in BRONZE_KEYS)]
+
+
+def test_offers_to_bronze_rows_no_key_raises_key_error():
+    """Słownik bez klucza rzuca KeyError"""
+    # Arrange
+    offer = parse_listing_item(listing_item(), "2026-10-26")
+    del offer["Tytuł"]
+
+    # Act
+    with pytest.raises(KeyError, match="Tytuł"):
+        offers_to_bronze_rows([offer])
