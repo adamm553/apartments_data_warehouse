@@ -29,7 +29,8 @@ apartments_silver         historia ofert (SCD2, snapshot dbt)       [dbt_snapsho
    ▼
 testy danych dbt                                                      [dbt_test]
    ├──▶ raport jakości na Telegram                                    [report_data_quality]
-   └──▶ polecane oferty na Telegram                                   [send_recommendations]
+   ├──▶ polecane oferty na Telegram                                   [send_recommendations]
+   └──▶ dzisiejsze obniżki cen na Telegram                            [send_price_drops]
 ```
 
 Python w Airflow pobiera, parsuje, czyści i ładuje dane do bronze i stagingu. Wszystko od stagingu w górę (historia i gold) buduje dbt. `send_recommendations` tylko czyta gotowy model `gold_recommended_offers`.
@@ -38,8 +39,9 @@ Python w Airflow pobiera, parsuje, czyści i ładuje dane do bronze i stagingu. 
 
 Między `load_data` a stagingiem działa `sanity_check_bronze`, który zatrzymuje pipeline przy podejrzanie małej liczbie ofert.
 
-Na Telegram trafiają dwa rodzaje wiadomości:
+Na Telegram trafiają cztery rodzaje wiadomości:
 - **polecane oferty**: do 5 nowych ofert z danego dnia, spełniających kryteria (dzielnica + link),
+- **obniżki cen**: do 10 największych procentowo obniżek z danego dnia (dzielnica, stara → nowa cena, procent, link), z modelu `gold_price_changes`; przy braku obniżek komunikat „Brak obniżek”,
 - **raport jakości danych**: testy dbt z ostrzeżeniami lub błędami, z linkami do przykładowych ofert (task `report_data_quality`, tylko gdy coś nie przeszło),
 - **status DAG-a**: sukces z liczbą ofert i średnią z 7 dni (callback DAG-a) albo porażka konkretnego taska z jego nazwą i treścią wyjątku (callback taska w `default_args`, wysyłany po ostatniej nieudanej próbie).
 
@@ -115,6 +117,7 @@ Widok **nie filtruje po dacie**: trzyma całą historię zmian, a raporty filtru
 | `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`). |
 | `dbt_test` | `dbt test --store-failures --exclude source:otodom.stg_apartments`: pozostałe testy danych (snapshot, gold); testy stagingu wykonał już `dbt_test_staging`. Błędne wiersze trafiają do schematu `public_dbt_test__audit`. |
 | `send_recommendations` | Po `dbt_test` (przy błędzie testów rekomendacje nie są wysyłane, raport jakości tak): pobiera z modelu `gold_recommended_offers` oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
+| `send_price_drops` | Po `dbt_test`, równolegle z `send_recommendations` (przy błędzie testów nie jest wysyłany: błędny test gold może oznaczać błędne dane w `gold_price_changes`): pobiera z `gold_price_changes` obniżki z dnia `ds` (`roznica_cen_procentowo < 0`, 10 największych procentowo), formatuje je funkcją `reports.format_price_drops` i wysyła na Telegram. |
 | `report_data_quality` | Po `dbt_test` (`trigger_rule="all_done"`, więc także gdy testy padną): zbiera wyniki testów z `dbt/target_staging/` i `dbt/target/` (`quality.collect_failed_tests`; katalog bez `run_results.json` pomija z ostrzeżeniem w logu), wybiera testy `warn`/`fail`/`error`, pobiera do 3 błędnych wierszy z tabel `--store-failures` i wysyła na Telegram raport z opisami (`meta.alert` testu) i linkami do ofert (`quality.format_quality_report`). Gdy wszystkie testy przeszły, nic nie wysyła. |
 
 ## DAG `maintenance` (sprzątanie)
@@ -139,6 +142,7 @@ dags/
     ├── parsing.py            parsowanie ogłoszeń z JSON-a __NEXT_DATA__ do słowników (surowe wartości)
     ├── cleansing.py          czyszczenie danych do stagingu (tekst → liczby)
     ├── quality.py            checki jakości danych (sanity check liczby ofert)
+    ├── reports.py            treść wiadomości z raportami ofert na Telegram (obniżki cen)
     ├── loading.py            idempotentny zapis do bronze (delete-insert w transakcji)
     ├── sql_loader.py         wczytywanie zapytań z katalogu sql/
     └── sql/                  zapytania SQL warstwy bronze
@@ -223,6 +227,12 @@ Zapytania SQL leżą w osobnych plikach `.sql` (podświetlanie składni, można 
 | `replace_bronze_day(conn, rows, ds) -> None` | W jednej transakcji psycopg2 (`with conn:`): `DELETE` dnia `ds` (`sql/bronze_delete_day.sql`), potem `executemany` z `sql/bronze_insert.sql`. Sukces = commit, wyjątek = rollback (bronze bez zmian) i wyjątek leci dalej do Airflow. Połączenie zamyka wywołujący (`load_data`, `finally`). |
 
 Testy w `tests/test_loading.py` używają `tests/fake_db.FakeConnection`, które zapisuje wykonane operacje (`execute`, `executemany`, `commit`/`rollback`) zamiast łączyć się z bazą: sprawdzają kolejność (najpierw `DELETE`, potem `INSERT`), commit przy sukcesie i rollback bez commita przy awarii `INSERT`.
+
+### `apartments/reports.py`
+
+| Funkcja | Opis |
+|---|---|
+| `format_price_drops(ds, drops) -> str` | Treść wiadomości o obniżkach z dnia `ds`: nagłówek, potem jedna linia na obniżkę (`dzielnica: stara -> nowa zł (procent) link`). `drops` to wiersze z `gold_price_changes` jako słowniki (`get_pandas_df(...).to_dict("records")`). Ceny z bazy przychodzą jako `float` (`double precision`), więc są zamieniane na `int` przed formatowaniem z separatorem tysięcy; procent pochodzi z kolumny modelu (jedno źródło prawdy). Pusta lista → „Brak obniżek dnia ...”. Bez importów z Airflow, pokryta testami w `tests/test_reports.py`. |
 
 ### `apartments/notifications.py`
 
