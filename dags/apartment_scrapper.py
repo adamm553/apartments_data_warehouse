@@ -15,6 +15,7 @@ from apartments.quality import (
     collect_failed_tests,
     format_quality_report,
 )
+from apartments.reports import format_price_drops
 from apartments.scraping import fetch_offers
 from apartments.sql_loader import load_sql
 
@@ -152,6 +153,26 @@ def apartment_scrapper():
 
         send_telegram(format_quality_report(data_uruchomienia, failed_tests, examples))
 
+    @task
+    def send_price_drops(**kwargs):
+        data_uruchomienia = kwargs.get("ds")
+        hook = PostgresHook(postgres_conn_id="my_postgres_conn")
+
+        select_sql = """
+        SELECT * FROM gold_price_changes
+        WHERE data_zmiany = %(data)s
+        AND roznica_cen_procentowo < 0
+        ORDER BY roznica_cen_procentowo
+        LIMIT 10
+        """
+
+        offers = hook.get_pandas_df(
+            select_sql, parameters={"data": data_uruchomienia}
+        ).to_dict("records")
+
+        formatted_offers = format_price_drops(data_uruchomienia, offers)
+        send_telegram(formatted_offers)
+
     @task.bash
     def dbt_test_staging() -> str:
         return (
@@ -193,6 +214,7 @@ def apartment_scrapper():
 
     # Rekomendacje zostaną wysłane tylko, kiedy testy przejdą. Inaczej mogą przyjść rekomendacje np. z wartościami NULL.
     tests >> send_recommendations()
+    tests >> send_price_drops()
 
 
 dag_instance = apartment_scrapper()
