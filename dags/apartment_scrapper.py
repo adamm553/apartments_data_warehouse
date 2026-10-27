@@ -116,14 +116,14 @@ def apartment_scrapper():
         polecane_oferty = [f"Polecane oferty z dnia {data_uruchomienia}:"]
         if len(oferty) == 0:
             pusta_wiadomosc = f"Brak polecanych ofert z dnia {data_uruchomienia}"
-            send_telegram(pusta_wiadomosc)
+            send_telegram(pusta_wiadomosc, chat_ids_variable="telegram_offers_chat_ids")
         else:
             for bk, dzielnica in oferty:
                 polecane_oferty.append(
                     f"{dzielnica} -> https://www.otodom.pl/pl/oferta/ID{bk}"
                 )
             wiadomosc = "\n".join(polecane_oferty)
-            send_telegram(wiadomosc)
+            send_telegram(wiadomosc, chat_ids_variable="telegram_offers_chat_ids")
 
     @task(trigger_rule="all_done")
     def report_data_quality(**kwargs):
@@ -171,7 +171,7 @@ def apartment_scrapper():
         ).to_dict("records")
 
         formatted_offers = format_price_drops(data_uruchomienia, offers)
-        send_telegram(formatted_offers)
+        send_telegram(formatted_offers, chat_ids_variable="telegram_offers_chat_ids")
 
     @task.bash
     def dbt_test_staging() -> str:
