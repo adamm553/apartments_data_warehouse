@@ -9,14 +9,16 @@ def current_time_pl():
     return datetime.now(ZoneInfo("Europe/Warsaw")).strftime("%H:%M:%S")
 
 
-def send_telegram(text):
+def send_telegram(text: str, chat_ids_variable: str = "telegram_id") -> None:
     telegram_id = Variable.get("telegram_id")
+    chat_ids = Variable.get(chat_ids_variable, default_var=telegram_id)
     api_token = Variable.get("telegram_api_token")
-
     url = f"https://api.telegram.org/bot{api_token}/sendMessage"
-    data = {"chat_id": telegram_id, "text": text}
-    response = requests.post(url, data, timeout=10)
-    response.raise_for_status()
+
+    for chat_id in chat_ids.split(","):
+        data = {"chat_id": chat_id.strip(), "text": text}
+        response = requests.post(url, data, timeout=10)
+        response.raise_for_status()
 
 
 def notify_success(context):

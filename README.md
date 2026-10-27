@@ -39,7 +39,7 @@ Python w Airflow pobiera, parsuje, czyści i ładuje dane do bronze i stagingu. 
 
 Między `load_data` a stagingiem działa `sanity_check_bronze`, który zatrzymuje pipeline przy podejrzanie małej liczbie ofert.
 
-Na Telegram trafiają cztery rodzaje wiadomości:
+Na Telegram trafiają cztery rodzaje wiadomości. Polecane oferty i obniżki (również komunikaty „brak”) idą do odbiorców z Variable `telegram_offers_chat_ids`, a raport jakości i status DAG-a tylko na `telegram_id`:
 - **polecane oferty**: do 5 nowych ofert z danego dnia, spełniających kryteria (dzielnica + link),
 - **obniżki cen**: do 10 największych procentowo obniżek z danego dnia (dzielnica, stara → nowa cena, procent, link), z modelu `gold_price_changes`; przy braku obniżek komunikat „Brak obniżek”,
 - **raport jakości danych**: testy dbt z ostrzeżeniami lub błędami, z linkami do przykładowych ofert (task `report_data_quality`, tylko gdy coś nie przeszło),
@@ -239,7 +239,7 @@ Testy w `tests/test_loading.py` używają `tests/fake_db.FakeConnection`, które
 | Funkcja | Opis |
 |---|---|
 | `current_time_pl()` | Zwraca bieżącą godzinę w strefie `Europe/Warsaw` jako `HH:MM:SS` (kontenery Airflow działają w UTC). |
-| `send_telegram(text)` | Wysyła wiadomość przez Telegram Bot API. Token i chat ID pobiera z Airflow Variables. Rzuca wyjątek przy błędzie HTTP. |
+| `send_telegram(text, chat_ids_variable="telegram_id") -> None` | Wysyła wiadomość przez Telegram Bot API do odbiorców z Airflow Variable o nazwie `chat_ids_variable` (jedno lub kilka chat ID po przecinku; spacje wokół ID są ignorowane). Gdy tej zmiennej nie ma, wysyła na `telegram_id`. Rzuca wyjątek przy błędzie HTTP. Wysyłka idzie po kolei, więc błąd przy jednym odbiorcy przerywa wysyłkę do kolejnych (wcześniejsi już dostali wiadomość). |
 | `notify_success(context)` | Callback sukcesu DAG-a (wywoływany tylko, gdy wszystkie taski przeszły, więc oznacza też zaliczony sanity check i testy dbt). Wysyła datę `ds`, godzinę oraz liczbę ofert w bronze z dnia runu i średnią z 7 dni (XCom `today` / `avg_7d` z `sanity_check_bronze`); przy braku historii zamiast średniej pisze „brak historii”. |
 | `notify_task_failure(context)` | Callback porażki **taska** (`default_args`, działa dla każdego taska). Wysyła datę `ds`, godzinę, `task_id` i treść wyjątku z kontekstu (`context.get("exception")`), więc szczegóły pochodzą z komunikatu wyjątku danego taska. |
 
@@ -277,7 +277,7 @@ Filtry wierszy (stosowane do surowego tekstu, **przed** czyszczeniem wartości):
    ```
 3. W UI Airflow (http://localhost:8080) skonfiguruj:
    - **Admin → Connections:** `my_postgres_conn` (typ Postgres, dane z panelu Neon, Extra: `{"sslmode": "require"}`)
-   - **Admin → Variables:** `telegram_api_token` (token od @BotFather), `telegram_id` (chat ID)
+   - **Admin → Variables:** `telegram_api_token` (token od @BotFather), `telegram_id` (chat ID na alerty i raport jakości), opcjonalnie `telegram_offers_chat_ids` (chat ID odbiorców ofert po przecinku, np. `111,222`; bez tej zmiennej oferty idą na `telegram_id`). Każdy odbiorca musi najpierw napisać do bota (np. `/start`), bo bot nie może zacząć rozmowy.
 4. Włącz DAG `apartment_scrapper`.
 
 Tabele i widoki tworzą się automatycznie przy pierwszym uruchomieniu.
