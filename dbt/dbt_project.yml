@@ -42,3 +42,4 @@ vars:
   recommended_min_area: 40
   recommended_max_area: 55
   recommended_rooms: 3
+  median_min_offers: 10
