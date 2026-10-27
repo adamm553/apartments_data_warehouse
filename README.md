@@ -56,6 +56,7 @@ Na Telegram trafiają cztery rodzaje wiadomości. Polecane oferty i obniżki (r�
 | Scraping | `requests`, `BeautifulSoup` |
 | Transformacje | `pandas` (staging), dbt Core + `dbt_utils` (silver, gold, testy danych) |
 | Powiadomienia | Telegram Bot API |
+| Dashboard | Streamlit (lokalnie, rola bazy tylko do odczytu) |
 
 ## Model danych
 
@@ -170,6 +171,7 @@ dags/
         ├── bronze_insert.sql
         └── bronze_volume_check.sql
 dbt/                          projekt dbt: snapshot silver, modele gold, testy danych, migracje
+dashboard/                    dashboard Streamlit na warstwie gold (sekcja „Dashboard”)
 ```
 
 Zasada podziału: moduły w `apartments/` nie importują Airflow (wyjątek: `notifications.py`, który czyta Airflow Variables). Taski w DAG-u tylko wywołują funkcje z modułów i obsługują XCom. Dzięki temu logikę można uruchomić i przetestować w zwykłym Pythonie, np.:
@@ -304,6 +306,37 @@ Tabele i widoki tworzą się automatycznie przy pierwszym uruchomieniu.
 **Konfiguracja jest przeznaczona wyłącznie do uruchomienia lokalnego.** `docker-compose.yaml` używa domyślnych haseł z oficjalnego pliku Airflow (`airflow`/`airflow` dla lokalnej bazy metadanych i konta administratora UI). Przed wystawieniem Airflow na serwer dostępny z sieci zmień je (zmienne `_AIRFLOW_WWW_USER_PASSWORD`, `POSTGRES_PASSWORD` i adresy połączeń w compose) i nie udostępniaj portu 8080 publicznie.
 
 Przykładowe DAG-i Airflow są wyłączone (`AIRFLOW__CORE__LOAD_EXAMPLES: 'false'` w `docker-compose.yaml`), więc w UI widać tylko `apartment_scrapper` i `maintenance`. Zmiany zmiennych środowiskowych w compose wymagają `docker compose up -d`, żeby kontenery zostały odtworzone z nową konfiguracją.
+
+## Dashboard (Streamlit)
+
+Lokalny dashboard na widokach gold, w katalogu `dashboard/`. Działa tylko lokalnie: dane ofert nie są publikowane (patrz uwaga o scrapingu na początku).
+
+| Plik | Opis |
+|---|---|
+| `app.py` | „Powłoka” Streamlit: połączenie z bazą (`st.connection`, wynik zapytania w cache na godzinę), suwak liczby dni i wykres słupkowy. |
+| `data_prep.py` | Czyste funkcje na DataFrame, bez Streamlita (ten sam podział co DAG i `dags/apartments/`), pokryte testami w `tests/test_data_prep.py`. |
+| `.streamlit/secrets.toml.example` | Wzór danych logowania; kopia `secrets.toml` jest ignorowana przez gita. |
+
+`new_offers_last_days(df, days) -> DataFrame`: sumuje nowe oferty (`gold_new_offers_by_district`) per dzielnica z ostatnich `days` dni, licząc od najpóźniejszej `najst_data` w danych (a nie od dzisiejszej daty, żeby rano przed nocnym runem okno nie obejmowało dnia bez danych). Okno obejmuje dokładnie `days` dni (`days=7` przy ostatnim dniu 26.10 to 20-26.10). Daty konwertuje sama (baza zwraca `datetime.date`, w pandas kolumna `object`) na kopii, więc nie zmienia przekazanego DataFrame. Zwraca kolumny `dzielnica`, `liczba_ofert`, malejąco. Brak walidacji `days < 1`: jedynym wywołującym jest suwak z minimum 1 (walidacja na brzegu systemu); `days <= 0` daje pusty wynik.
+
+**Uprawnienia:** dashboard łączy się rolą `dashboard_reader` tylko do odczytu (zasada najmniejszych uprawnień). Rolę tworzy się raz SQL-em (nie w zakładce *Roles* konsoli Neon, bo takie role dostają `neon_superuser`):
+
+```sql
+create role dashboard_reader with login password '<hasło>';
+grant usage on schema public to dashboard_reader;
+```
+
+`SELECT` na widokach gold nadaje dbt (`+grants` w `dbt_project.yml`) przy każdym `dbt run`, bo odtworzony widok traci uprawnienia nadane ręcznie. Rola musi istnieć **przed** pierwszym `dbt run` z tą konfiguracją, inaczej `dbt run` padnie. Dostęp do innych tabel (np. `apartments_bronze`) kończy się `permission denied`.
+
+**Uruchomienie:**
+
+```bash
+pip install -r requirements-dev.txt -r requirements-dashboard.txt
+cp dashboard/.streamlit/secrets.toml.example dashboard/.streamlit/secrets.toml   # uzupełnij dane
+cd dashboard && python -m streamlit run app.py                                  # http://localhost:8501
+```
+
+`python -m streamlit` zamiast samego `streamlit`, żeby uruchomić Streamlit z aktywnego venv (inna instalacja, np. z Anacondy, nie ma sterownika `psycopg2`). Streamlit szuka `.streamlit/secrets.toml` względem bieżącego katalogu, stąd `cd dashboard`.
 
 ## dbt
 
@@ -508,7 +541,8 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 - [x] Model gold: zmiany cen ofert na historii SCD2 (`gold_price_changes`, 23.10.2026).
 - [x] Model gold: mediana ceny za m² per dzielnica i dzień (`gold_median_price_by_district`, 27.10.2026).
 - [ ] Model gold: czas wiszenia oferty per dzielnica.
-- [ ] Dashboard (np. Metabase albo Streamlit) na warstwie gold, zrzut ekranu w README.
+- [x] Dashboard Streamlit na warstwie gold: nowe oferty per dzielnica (27.10.2026).
+- [ ] Dashboard: wykres mediany ceny za m² w czasie, zrzut ekranu w README.
 
 **Etap 4: rozszerzenia (opcjonalne)**
 - [ ] Rynek pierwotny jako drugie źródło danych.

@@ -9,3 +9,6 @@ __pycache__/
 target_staging/
 target/
 LEARNING.md
+
+# Dane logowania dashboardu (wzór: dashboard/.streamlit/secrets.toml.example)
+**/.streamlit/secrets.toml

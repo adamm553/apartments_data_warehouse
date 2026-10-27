@@ -33,6 +33,10 @@ models:
   apartments:
     gold:
       +materialized: view
+      # Rola dashboardu (tylko odczyt). dbt nadaje uprawnienie przy każdym budowaniu
+      # widoku, bo odtworzony widok traci GRANT-y nadane ręcznie.
+      +grants:
+        select: ["dashboard_reader"]
 
 
 vars:
