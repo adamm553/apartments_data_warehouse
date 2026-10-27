@@ -1,0 +1,6 @@
+# Dashboard Streamlit (lokalnie, poza kontenerem Airflow). Instalacja razem z dev:
+#   pip install -r requirements-dev.txt -r requirements-dashboard.txt
+streamlit==1.65.0
+# st.connection("...", type="sql") łączy się z bazą przez SQLAlchemy + sterownik psycopg2
+sqlalchemy==2.0.55
+psycopg2-binary==2.9.13
