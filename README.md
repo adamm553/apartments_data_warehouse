@@ -24,7 +24,9 @@ stg_apartments            oczyszczony snapshot z bieżącego dnia     [create_st
 apartments_silver         historia ofert (SCD2, snapshot dbt)       [dbt_snapshot]
    │
    ├──▶ gold_new_offers_by_district   nowe oferty per dzielnica i dzień    [dbt_run]
-   └──▶ gold_recommended_offers       nowe oferty spełniające kryteria     [dbt_run]
+   ├──▶ gold_recommended_offers       nowe oferty spełniające kryteria     [dbt_run]
+   ├──▶ gold_price_changes            zmiany cen ofert                     [dbt_run]
+   └──▶ gold_median_price_by_district mediana ceny za m² per dzielnica/dzień [dbt_run]
    │
    ▼
 testy danych dbt                                                      [dbt_test]
@@ -102,6 +104,23 @@ Reguły:
 
 Widok **nie filtruje po dacie**: trzyma całą historię zmian, a raporty filtrują po `data_zmiany`. Testy: `unique_combination_of_columns` (`bk`, `data_zmiany`), `expression_is_true` (`cena <> poprzednia_cena`), `not_null` na kluczu i cenach. Stan na 23.10.2026: 309 zmian w 277 ofertach, 74% to obniżki, średnio -1,63%.
 
+### `gold_median_price_by_district` (widok, model dbt)
+Mediana ceny za m² w każdej dzielnicy w każdym dniu historii. Jeden wiersz = jedna para (`dzien`, `dzielnica`).
+
+Stan rynku z dnia D to zapytanie **„as of”** (*point-in-time*) na SCD2: wersje ofert, dla których `dbt_valid_from <= D` i `dbt_valid_to > D`. Przedziały są półotwarte, więc w dniu zmiany ceny obowiązuje tylko nowa wersja i każda oferta liczy się w danym dniu najwyżej raz. Dni pochodzą z kalendarza (`generate_series`) od pierwszego do ostatniego `dbt_valid_from` w silverze, a każdy dzień jest łączony z wersjami nierównościami (*range join*). Koniec kalendarza to dzień ostatniego runu, a nie `current_date`: rano przed nocnym runem model nie pokazuje dnia, którego pipeline jeszcze nie widział.
+
+Kolumny: `dzien`, `dzielnica`, `liczba_ofert` (oferty obowiązujące w danym dniu, także bez ceny), `mediana_ceny_m2` (`percentile_cont(0.5)`, zaokrąglona do złotych).
+
+Reguły:
+- mediana zamiast średniej, bo jest odporna na wartości odstające (udziały w mieszkaniach, całe budynki),
+- oferty bez ceny (`NULL`) nie wchodzą do mediany; `nullif(powierzchnia, 0)` chroni przed błędem dzielenia przez zero,
+- pominięte fantomowe klucze (`length(bk) <> 5`), jak w `gold_price_changes`,
+- dzielnice z liczbą ofert poniżej zmiennej dbt `median_min_offers` (domyślnie 10) w danym dniu są pomijane: mała próba daje niestabilną medianę. Dzielnica blisko progu może więc pojawiać się i znikać z serii.
+
+Weryfikacja (27.10.2026): wiersze dla 20.10 zgodne z ręcznym zapytaniem w Neonie (różnice o 1 ofertę w trzech dzielnicach to odfiltrowane fantomy), brak duplikatów (`dzien`, `dzielnica`), historia od 02.10 (wersje przeniesione migracją 001). Mediany z początku października liczone są na niepełnych danych (dawny scraper kończył na ok. 35-43 stronie, patrz „Znane ograniczenia”), więc liczba ofert jest wtedy zaniżona.
+
+Testy: `unique_combination_of_columns` (`dzien`, `dzielnica`), `not_null` na wszystkich kolumnach.
+
 ## Taski DAG-a `apartment_scrapper`
 
 | Task | Opis |
@@ -114,7 +133,7 @@ Widok **nie filtruje po dacie**: trzyma całą historię zmian, a raporty filtru
 | `dbt_deps` | `dbt deps`: pobiera paczki dbt (`dbt_utils`) według `package-lock.yml`. |
 | `dbt_test_staging` | `dbt test --store-failures --select source:otodom.stg_apartments --target-path target_staging`: testy stagingu (zakresy, procent `NULL`) **przed** snapshotem. Błąd (`error`) zatrzymuje snapshot, żeby złe dane nie trafiły do historii SCD2. Na początku usuwa stare `run_results.json` z obu katalogów artefaktów, żeby raport jakości nie przeczytał wyników z poprzedniego runu. Artefakty zapisuje do osobnego katalogu `dbt/target_staging/`, bo każda komenda dbt nadpisuje `run_results.json`. |
 | `dbt_snapshot` | `dbt snapshot --vars 'run_date: {{ ds }}'`: aktualizuje historię `apartments_silver`, z datą logiczną runu jako `dbt_valid_from`. |
-| `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`). |
+| `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`, `gold_price_changes`, `gold_median_price_by_district`). |
 | `dbt_test` | `dbt test --store-failures --exclude source:otodom.stg_apartments`: pozostałe testy danych (snapshot, gold); testy stagingu wykonał już `dbt_test_staging`. Błędne wiersze trafiają do schematu `public_dbt_test__audit`. |
 | `send_recommendations` | Po `dbt_test` (przy błędzie testów rekomendacje nie są wysyłane, raport jakości tak): pobiera z modelu `gold_recommended_offers` oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
 | `send_price_drops` | Po `dbt_test`, równolegle z `send_recommendations` (przy błędzie testów nie jest wysyłany: błędny test gold może oznaczać błędne dane w `gold_price_changes`): pobiera z `gold_price_changes` obniżki z dnia `ds` (`roznica_cen_procentowo < 0`, 10 największych procentowo), formatuje je funkcją `reports.format_price_drops` i wysyła na Telegram. |
@@ -350,6 +369,8 @@ Wartości zmiennych trzymaj w `dbt/.env` (plik jest ignorowany przez gita) w pos
 | `models/gold/` | modele gold, materializowane jako widoki (`+materialized: view` w `dbt_project.yml`) |
 | `gold_new_offers_by_district` | liczba ofert, które pojawiły się po raz pierwszy, per dzielnica i dzień (`ref('apartments_silver')`, daty jako `dbt_valid_from::date`) |
 | `gold_recommended_offers` | nowe, niezmienione oferty spełniające kryteria wyszukiwania (źródło powiadomień) |
+| `gold_price_changes` | zmiany cen ofert z historii SCD2 (funkcja okna `lag`) |
+| `gold_median_price_by_district` | mediana ceny za m² per dzielnica i dzień (kalendarz + zapytanie „as of”); próg liczby ofert: zmienna `median_min_offers` |
 | `macros/snapshot_get_time.sql` | nadpisuje czas snapshotu datą `run_date` przekazaną z Airflow (`ds`); bez niej używa aktualnego czasu |
 | `migrations/` | jednorazowe skrypty zmian danych (uruchamiane ręcznie w transakcji, przy wstrzymanym DAG-u) |
 
@@ -485,6 +506,7 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 
 **Etap 3: widoczny efekt**
 - [x] Model gold: zmiany cen ofert na historii SCD2 (`gold_price_changes`, 23.10.2026).
+- [x] Model gold: mediana ceny za m² per dzielnica i dzień (`gold_median_price_by_district`, 27.10.2026).
 - [ ] Model gold: czas wiszenia oferty per dzielnica.
 - [ ] Dashboard (np. Metabase albo Streamlit) na warstwie gold, zrzut ekranu w README.
 

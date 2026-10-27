@@ -84,3 +84,41 @@ models:
         description: różnica pomiędzy akutalną i poprzednią ceną.
       - name: roznica_cen_procentowo
         description: różnica pomiędzy akutalną i poprzednią ceną podana w procentach.
+
+  - name: gold_median_price_by_district
+    description: >
+      Mediana ceny za m² w podziale na dzielnicę i dzień, liczona na stanie
+      rynku z danego dnia (zapytanie „as of” na historii SCD2 `apartments_silver`):
+      do dnia D należą wersje ofert, dla których `dbt_valid_from <= D < dbt_valid_to`,
+      więc każda oferta liczy się w danym dniu najwyżej raz. Kalendarz dni
+      (`generate_series`) biegnie od pierwszego do ostatniego `dbt_valid_from`
+      w silverze, czyli do dnia ostatniego runu (zakłada, że każdy run tworzy
+      jakąś nową wersję; inaczej ostatni dzień nie pojawi się w modelu).
+      Pomija fantomowe klucze (długość `bk` inna niż 5), oferty bez ceny
+      (`NULL` nie wchodzi do mediany) i dzielnice z liczbą ofert poniżej zmiennej
+      `median_min_offers` w danym dniu (mała próba daje niestabilną medianę,
+      więc dzielnica może się pojawiać i znikać z serii). Jeden wiersz to jedna
+      para (dzień, dzielnica).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - dzien
+              - dzielnica
+    columns:
+      - name: dzien
+        description: "Dzień, na który liczony jest stan rynku."
+        data_tests:
+          - not_null
+      - name: dzielnica
+        description: "Dzielnica Katowic z adresu oferty."
+        data_tests:
+          - not_null
+      - name: liczba_ofert
+        description: "Liczba ofert w dzielnicy obowiązujących w danym dniu (także bez ceny)."
+        data_tests:
+          - not_null
+      - name: mediana_ceny_m2
+        description: "Mediana ceny za m² w zł, zaokrąglona do pełnych złotych (`percentile_cont(0.5)`, oferty bez ceny pominięte)."
+        data_tests:
+          - not_null
