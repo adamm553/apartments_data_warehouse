@@ -1,7 +1,7 @@
 from datetime import date
 
 import pandas as pd
-from data_prep import new_offers_last_days
+from data_prep import new_offers_last_days, top_districts_by_offers
 
 
 def new_offers(rows: list[tuple[str, date, int]]) -> pd.DataFrame:
@@ -10,6 +10,16 @@ def new_offers(rows: list[tuple[str, date, int]]) -> pd.DataFrame:
     Daty jako `datetime.date`, tak jak zwraca je baza (kolumna `object` w pandas).
     """
     return pd.DataFrame(rows, columns=["dzielnica", "najst_data", "liczba_ofert"])
+
+
+def median_offers(rows: list[tuple[str, date, int]]) -> pd.DataFrame:
+    """DataFrame jak z widoku `gold_median_price_by_district`: (dzien, dzielnica, liczba_ofert, mediana_ceny_m2)
+
+    Daty jako `datetime.date`, tak jak zwraca je baza (kolumna `object` w pandas).
+    """
+    return pd.DataFrame(
+        rows, columns=["dzien", "dzielnica", "liczba_ofert", "mediana_ceny_m2"]
+    )
 
 
 def test_new_offers_last_days_sums_per_district_sorted_desc():
@@ -94,3 +104,37 @@ def test_new_offers_last_days_test_on_copy_returns_error():
 
     # Assert
     pd.testing.assert_frame_equal(df, przed)
+
+
+def test_top_districts_by_offers_top_n_returns_n_values():
+    # Arrange
+    df = median_offers(
+        [
+            (date(2026, 10, 27), "A", 100, 12000),
+            (date(2026, 10, 27), "B", 200, 10000),
+            (date(2026, 10, 27), "C", 300, 15000),
+        ]
+    )
+
+    # Act
+    result = top_districts_by_offers(df, n=2)
+
+    # Assert
+    assert result == ["C", "B"]
+
+
+def test_top_districts_by_offers_top_n_fewer_districts_than_n_returns_all():
+    # Arrange
+    df = median_offers(
+        [
+            (date(2026, 10, 27), "A", 100, 12000),
+            (date(2026, 10, 27), "B", 200, 10000),
+            (date(2026, 10, 27), "C", 300, 15000),
+        ]
+    )
+
+    # Act
+    result = top_districts_by_offers(df, n=4)
+
+    # Assert
+    assert result == ["C", "B", "A"]

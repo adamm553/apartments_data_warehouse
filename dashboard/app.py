@@ -5,7 +5,7 @@ tu zostaje tylko połączenie z bazą, widgety i wykresy.
 """
 
 import streamlit as st
-from data_prep import new_offers_last_days
+from data_prep import new_offers_last_days, top_districts_by_offers
 
 st.set_page_config(page_title="Mieszkania Katowice", layout="wide")
 st.title("Mieszkania w Katowicach")
@@ -14,9 +14,26 @@ st.title("Mieszkania w Katowicach")
 conn = st.connection("neon", type="sql")
 # ttl: wynik zapytania jest cache'owany przez godzinę; dane w gold zmieniają się raz na dobę.
 new_offers = conn.query("select * from gold_new_offers_by_district", ttl=3600)
+median_offers = conn.query("select * from gold_median_price_by_district", ttl=3600)
 
 st.header("Nowe oferty per dzielnica")
 
 days = st.slider("Oferty w ostatnich dniach", min_value=1, max_value=30, value=7)
 offers = new_offers_last_days(new_offers, days=days)
 st.bar_chart(data=offers, x="dzielnica", y="liczba_ofert", sort="-liczba_ofert")
+
+
+st.header("Dzienna mediana ceny za m2 wg. dzielnicy")
+
+wybrane = st.multiselect(
+    label="Wybierz dzielnice",
+    options=sorted(median_offers["dzielnica"].unique()),
+    default=top_districts_by_offers(median_offers, 3),
+)
+
+if not wybrane:
+    st.info("Wybierz co najmniej jedną dzielnicę.")
+    st.stop()
+
+wybrane_dane = median_offers[median_offers["dzielnica"].isin(wybrane)]
+st.line_chart(data=wybrane_dane, x="dzien", y="mediana_ceny_m2", color="dzielnica")

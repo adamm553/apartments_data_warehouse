@@ -25,10 +25,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-dev.txt
-      - run: pip install -r requirements-dev.txt
-      - run: ruff check dags tests
-      - run: ruff format --check dags tests
+          cache-dependency-path: |
+           requirements-dev.txt
+           requirements-dashboard.txt
+      - run: pip install -r requirements-dev.txt requirements-dashboard.txt
+      - run: ruff check dags tests dashboard
+      - run: ruff format --check dags tests dashboard
       - run: python -m mypy
 
   dag-import:

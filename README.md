@@ -313,11 +313,15 @@ Lokalny dashboard na widokach gold, w katalogu `dashboard/`. Działa tylko lokal
 
 | Plik | Opis |
 |---|---|
-| `app.py` | „Powłoka” Streamlit: połączenie z bazą (`st.connection`, wynik zapytania w cache na godzinę), suwak liczby dni i wykres słupkowy. |
+| `app.py` | „Powłoka” Streamlit: połączenie z bazą (`st.connection`, wyniki zapytań w cache na godzinę) i dwie sekcje: nowe oferty per dzielnica (suwak liczby dni, wykres słupkowy) oraz dzienna mediana ceny za m² (wybór dzielnic, wykres liniowy). |
 | `data_prep.py` | Czyste funkcje na DataFrame, bez Streamlita (ten sam podział co DAG i `dags/apartments/`), pokryte testami w `tests/test_data_prep.py`. |
 | `.streamlit/secrets.toml.example` | Wzór danych logowania; kopia `secrets.toml` jest ignorowana przez gita. |
 
 `new_offers_last_days(df, days) -> DataFrame`: sumuje nowe oferty (`gold_new_offers_by_district`) per dzielnica z ostatnich `days` dni, licząc od najpóźniejszej `najst_data` w danych (a nie od dzisiejszej daty, żeby rano przed nocnym runem okno nie obejmowało dnia bez danych). Okno obejmuje dokładnie `days` dni (`days=7` przy ostatnim dniu 26.10 to 20-26.10). Daty konwertuje sama (baza zwraca `datetime.date`, w pandas kolumna `object`) na kopii, więc nie zmienia przekazanego DataFrame. Zwraca kolumny `dzielnica`, `liczba_ofert`, malejąco. Brak walidacji `days < 1`: jedynym wywołującym jest suwak z minimum 1 (walidacja na brzegu systemu); `days <= 0` daje pusty wynik.
+
+`top_districts_by_offers(df, n) -> list[str]`: z widoku `gold_median_price_by_district` zwraca `n` dzielnic z największą liczbą ofert w ostatnim dniu danych (`max(dzien)`). Służy jako domyślny wybór (`default`) w `st.multiselect`, więc zwraca listę, a nie DataFrame. Każda dzielnica ma w jednym dniu jeden wiersz (test `unique_combination_of_columns(dzien, dzielnica)`), dlatego wystarcza sortowanie bez `groupby`. Gdy dzielnic jest mniej niż `n`, zwraca wszystkie (bez błędu).
+
+Wykres mediany: lista do wyboru (`options`) to wszystkie dzielnice z **całego** widoku, a nie tylko z ostatniego dnia. Dzielnica, która w danym dniu spadła poniżej progu `median_min_offers`, znika z widoku na ten dzień, ale jej historię nadal da się wybrać. Domyślnie zaznaczone są 3 dzielnice z `top_districts_by_offers`, liczone z danych, a nie wpisane na sztywno: `default` spoza `options` kończy się `StreamlitAPIException`. Pusty wybór pokazuje komunikat i zatrzymuje skrypt (`st.stop()`) zamiast pustego wykresu. Dane mają format długi (wiersz = dzień × dzielnica), więc `st.line_chart(..., color="dzielnica")` rysuje jedną linię na dzielnicę.
 
 **Uprawnienia:** dashboard łączy się rolą `dashboard_reader` tylko do odczytu (zasada najmniejszych uprawnień). Rolę tworzy się raz SQL-em (nie w zakładce *Roles* konsoli Neon, bo takie role dostają `neon_superuser`):
 
@@ -542,7 +546,8 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 - [x] Model gold: mediana ceny za m² per dzielnica i dzień (`gold_median_price_by_district`, 27.10.2026).
 - [ ] Model gold: czas wiszenia oferty per dzielnica.
 - [x] Dashboard Streamlit na warstwie gold: nowe oferty per dzielnica (27.10.2026).
-- [ ] Dashboard: wykres mediany ceny za m² w czasie, zrzut ekranu w README.
+- [x] Dashboard: wykres mediany ceny za m² w czasie (28.10.2026).
+- [ ] Dashboard: zrzut ekranu w README.
 
 **Etap 4: rozszerzenia (opcjonalne)**
 - [ ] Rynek pierwotny jako drugie źródło danych.
