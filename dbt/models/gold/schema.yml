@@ -122,3 +122,53 @@ models:
         description: "Mediana ceny za m² w zł, zaokrąglona do pełnych złotych (`percentile_cont(0.5)`, oferty bez ceny pominięte)."
         data_tests:
           - not_null
+  - name: gold_time_on_market
+    description: >
+      Mediana czasu wiszenia oferty (w dniach) per miasto i dzielnica, liczona
+      z historii SCD2 w `apartments_silver`. Czas wiszenia jednej oferty to
+      ostatni `dbt_valid_to` minus pierwszy `dbt_valid_from` (daty), więc
+      oferta, która na jedną noc zniknęła ze scrapowania i wróciła, liczy się
+      jako jedno ciągłe wiszenie. Minimalny czas to 1 dzień: snapshot zamyka
+      ofertę najwcześniej w następnym runie.
+
+      Decyzje i ograniczenia:
+      (1) tylko oferty zamknięte (bez żadnej wersji z `dbt_valid_to` = 9999-12-31);
+      czas aktywnych jest nieznany (dane cenzurowane prawostronnie). Zamknięte
+      są dziś oferty, które zniknęły w czasie trwania historii, a więc te
+      szybsze, dlatego mediana jest zaniżona (selection bias) i będzie rosła
+      w miarę przybywania historii;
+      (2) bez ofert widocznych od pierwszego dnia danych (`min(dbt_valid_from)`
+      z całego silver): to stan rynku w dniu startu scrapowania (~2000 ofert),
+      a nie nowe oferty, więc ich prawdziwy początek jest nieznany i czas byłby
+      zaniżony (dane cenzurowane lewostronnie);
+      (3) `miasto` i `dzielnica` z `max()` po wersjach oferty: 23 oferty
+      (28.10.2026) zmieniły dzielnicę między wersjami, a grupowanie po dzielnicy
+      na poziomie oferty pocięłoby je na kawałki;
+      (4) pominięte fantomowe klucze (`length(bk) <> 5`), jak w pozostałych
+      modelach na historii (17 zamkniętych fantomów z czasem 1 dnia);
+      (5) dzielnice z liczbą zamkniętych ofert poniżej zmiennej
+      `time_on_market_min_offers` są pomijane (mediana z kilku ofert jest
+      niewiarygodna). Jeden wiersz to jedna para (miasto, dzielnica).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - miasto
+              - dzielnica
+    columns:
+      - name: miasto
+        description: "Miasto z adresu oferty (wartość z `max()` po wersjach)."
+        data_tests:
+          - not_null
+      - name: dzielnica
+        description: "Dzielnica z adresu oferty (wartość z `max()` po wersjach)."
+        data_tests:
+          - not_null
+      - name: mediana_wiszenia_ofert
+        description: "Mediana czasu wiszenia zamkniętych ofert w dniach (`percentile_cont(0.5)`, możliwe połówki)."
+        data_tests:
+          - not_null
+      - name: liczba_ofert
+        description: "Liczba zamkniętych ofert, z których liczona jest mediana (próba; warto ją czytać razem z medianą)."
+        data_tests:
+          - not_null
