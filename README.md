@@ -26,7 +26,8 @@ apartments_silver         historia ofert (SCD2, snapshot dbt)       [dbt_snapsho
    ├──▶ gold_new_offers_by_district   nowe oferty per dzielnica i dzień    [dbt_run]
    ├──▶ gold_recommended_offers       nowe oferty spełniające kryteria     [dbt_run]
    ├──▶ gold_price_changes            zmiany cen ofert                     [dbt_run]
-   └──▶ gold_median_price_by_district mediana ceny za m² per dzielnica/dzień [dbt_run]
+   ├──▶ gold_median_price_by_district mediana ceny za m² per dzielnica/dzień [dbt_run]
+   └──▶ gold_time_on_market           mediana czasu wiszenia per dzielnica [dbt_run]
    │
    ▼
 testy danych dbt                                                      [dbt_test]
@@ -122,6 +123,24 @@ Weryfikacja (27.10.2026): wiersze dla 20.10 zgodne z ręcznym zapytaniem w Neoni
 
 Testy: `unique_combination_of_columns` (`dzien`, `dzielnica`), `not_null` na wszystkich kolumnach.
 
+### `gold_time_on_market` (widok, model dbt)
+Mediana czasu wiszenia oferty (w dniach) per miasto i dzielnica. Jeden wiersz = jedna para (`miasto`, `dzielnica`).
+
+Liczony w dwóch krokach: najpierw jeden wiersz na ofertę (`group by bk`), potem mediana per dzielnica. Czas wiszenia oferty to ostatni `dbt_valid_to` minus pierwszy `dbt_valid_from` (jako daty). Oferta, która na jedną noc zniknęła ze scrapowania i wróciła, liczy się więc jako jedno ciągłe wiszenie. Minimum to 1 dzień, bo snapshot (`hard_deletes: invalidate`) zamyka ofertę najwcześniej w następnym runie.
+
+Kolumny: `miasto`, `dzielnica`, `mediana_wiszenia_ofert` (`percentile_cont(0.5)`, możliwe połówki), `liczba_ofert` (zamknięte oferty, z których liczona jest mediana).
+
+Reguły:
+- tylko oferty **zamknięte** (żadna wersja nie ma `dbt_valid_to` = 9999-12-31; warunek na poziomie oferty w `having`, a nie wersji, bo oferta, która zniknęła i wróciła, ma zamkniętą wersję, a wciąż wisi). Czasu aktywnych ofert nie znamy (dane *cenzurowane prawostronnie*). Zamknięte są dziś oferty, które zniknęły w trakcie zebranej historii, czyli te szybsze, więc mediana jest zaniżona (*selection bias*) i będzie rosła z długością historii,
+- pominięte oferty widoczne od **pierwszego dnia danych** (`min(dbt_valid_from)` w silverze, 02.10.2026, ok. 2000 ofert): to stan rynku w dniu startu scrapowania, a nie nowe oferty. Ich prawdziwy początek jest nieznany (dane *cenzurowane lewostronnie*), więc czas byłby zaniżony. Warunek też na poziomie oferty (`min(...)` w `having`), bo filtr na wersjach przepuszczałby późniejsze wersje takich ofert,
+- `miasto` i `dzielnica` z `max()` po wersjach oferty: 23 oferty (28.10.2026) zmieniły dzielnicę między wersjami, a grupowanie po niej na poziomie oferty pocięłoby je na kawałki z zaniżonym czasem,
+- pominięte fantomowe klucze (`length(bk) <> 5`), jak w pozostałych modelach na historii: 17 zamkniętych fantomów, każdy z czasem 1 dnia, zaniżało mediany,
+- dzielnice z liczbą zamkniętych ofert poniżej zmiennej dbt `time_on_market_min_offers` (domyślnie 10) są pomijane. Próg jest osobny od `median_min_offers`, bo zamkniętych ofert przybywa z czasem i ten próg warto będzie podnosić niezależnie.
+
+Weryfikacja (28.10.2026): 494 zamknięte oferty przed filtrem fantomów (`count(*) = count(distinct bk)`, czyli jedna oferta na wiersz), czas 1-24 dni; po filtrach 14 dzielnic, 459 ofert, mediany 3-13 dni.
+
+Testy: `unique_combination_of_columns` (`miasto`, `dzielnica`), `not_null` na wszystkich kolumnach.
+
 ## Taski DAG-a `apartment_scrapper`
 
 | Task | Opis |
@@ -134,7 +153,7 @@ Testy: `unique_combination_of_columns` (`dzien`, `dzielnica`), `not_null` na wsz
 | `dbt_deps` | `dbt deps`: pobiera paczki dbt (`dbt_utils`) według `package-lock.yml`. |
 | `dbt_test_staging` | `dbt test --store-failures --select source:otodom.stg_apartments --target-path target_staging`: testy stagingu (zakresy, procent `NULL`) **przed** snapshotem. Błąd (`error`) zatrzymuje snapshot, żeby złe dane nie trafiły do historii SCD2. Na początku usuwa stare `run_results.json` z obu katalogów artefaktów, żeby raport jakości nie przeczytał wyników z poprzedniego runu. Artefakty zapisuje do osobnego katalogu `dbt/target_staging/`, bo każda komenda dbt nadpisuje `run_results.json`. |
 | `dbt_snapshot` | `dbt snapshot --vars 'run_date: {{ ds }}'`: aktualizuje historię `apartments_silver`, z datą logiczną runu jako `dbt_valid_from`. |
-| `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`, `gold_price_changes`, `gold_median_price_by_district`). |
+| `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`, `gold_price_changes`, `gold_median_price_by_district`, `gold_time_on_market`). |
 | `dbt_test` | `dbt test --store-failures --exclude source:otodom.stg_apartments`: pozostałe testy danych (snapshot, gold); testy stagingu wykonał już `dbt_test_staging`. Błędne wiersze trafiają do schematu `public_dbt_test__audit`. |
 | `send_recommendations` | Po `dbt_test` (przy błędzie testów rekomendacje nie są wysyłane, raport jakości tak): pobiera z modelu `gold_recommended_offers` oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
 | `send_price_drops` | Po `dbt_test`, równolegle z `send_recommendations` (przy błędzie testów nie jest wysyłany: błędny test gold może oznaczać błędne dane w `gold_price_changes`): pobiera z `gold_price_changes` obniżki z dnia `ds` (`roznica_cen_procentowo < 0`, 10 największych procentowo), formatuje je funkcją `reports.format_price_drops` i wysyła na Telegram. |
@@ -408,6 +427,7 @@ Wartości zmiennych trzymaj w `dbt/.env` (plik jest ignorowany przez gita) w pos
 | `gold_recommended_offers` | nowe, niezmienione oferty spełniające kryteria wyszukiwania (źródło powiadomień) |
 | `gold_price_changes` | zmiany cen ofert z historii SCD2 (funkcja okna `lag`) |
 | `gold_median_price_by_district` | mediana ceny za m² per dzielnica i dzień (kalendarz + zapytanie „as of”); próg liczby ofert: zmienna `median_min_offers` |
+| `gold_time_on_market` | mediana czasu wiszenia zamkniętych ofert per miasto i dzielnica; próg liczby ofert: zmienna `time_on_market_min_offers` |
 | `macros/snapshot_get_time.sql` | nadpisuje czas snapshotu datą `run_date` przekazaną z Airflow (`ds`); bez niej używa aktualnego czasu |
 | `migrations/` | jednorazowe skrypty zmian danych (uruchamiane ręcznie w transakcji, przy wstrzymanym DAG-u) |
 
@@ -544,7 +564,7 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 **Etap 3: widoczny efekt**
 - [x] Model gold: zmiany cen ofert na historii SCD2 (`gold_price_changes`, 23.10.2026).
 - [x] Model gold: mediana ceny za m² per dzielnica i dzień (`gold_median_price_by_district`, 27.10.2026).
-- [ ] Model gold: czas wiszenia oferty per dzielnica.
+- [x] Model gold: mediana czasu wiszenia oferty per dzielnica (`gold_time_on_market`, 28.10.2026).
 - [x] Dashboard Streamlit na warstwie gold: nowe oferty per dzielnica (27.10.2026).
 - [x] Dashboard: wykres mediany ceny za m² w czasie (28.10.2026).
 - [ ] Dashboard: zrzut ekranu w README.
