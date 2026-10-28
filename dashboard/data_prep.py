@@ -14,3 +14,12 @@ def new_offers_last_days(df: pd.DataFrame, days: int) -> pd.DataFrame:
         .sort_values(ascending=False)
         .reset_index()
     )
+
+
+def top_districts_by_offers(df: pd.DataFrame, n: int) -> list[str]:
+    """Zwraca top `n` dzielnic z wczoraj."""
+    wczoraj = df[df["dzien"] == df["dzien"].max()].sort_values(
+        "liczba_ofert", ascending=False
+    )
+
+    return wczoraj["dzielnica"].head(n).to_list()

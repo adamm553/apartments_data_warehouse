@@ -12,3 +12,7 @@ LEARNING.md
 
 # Dane logowania dashboardu (wzór: dashboard/.streamlit/secrets.toml.example)
 **/.streamlit/secrets.toml
+
+# Pliki do eksploracji
+dashboard/explore.ipynb
+explore_next_data.py
