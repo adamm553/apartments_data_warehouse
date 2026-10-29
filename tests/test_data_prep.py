@@ -1,7 +1,11 @@
 from datetime import date
 
 import pandas as pd
-from data_prep import new_offers_last_days, top_districts_by_offers
+from data_prep import (
+    duration_offer_label,
+    new_offers_last_days,
+    top_districts_by_offers,
+)
 
 
 def new_offers(rows: list[tuple[str, date, int]]) -> pd.DataFrame:
@@ -19,6 +23,13 @@ def median_offers(rows: list[tuple[str, date, int]]) -> pd.DataFrame:
     """
     return pd.DataFrame(
         rows, columns=["dzien", "dzielnica", "liczba_ofert", "mediana_ceny_m2"]
+    )
+
+
+def duration_offers(rows: list[tuple[str, str, float, int]]) -> pd.DataFrame:
+    """DataFrame jak z widoku `gold_time_on_market`: (miasto, dzielnica, mediana_wiszenia_ofert, liczba_ofert)"""
+    return pd.DataFrame(
+        rows, columns=["miasto", "dzielnica", "mediana_wiszenia_ofert", "liczba_ofert"]
     )
 
 
@@ -87,7 +98,7 @@ def test_new_offers_last_days_one_day_returns_sum_from_last_day():
     ]
 
 
-def test_new_offers_last_days_test_on_copy_returns_error():
+def test_new_offers_last_days_test_on_copy_does_not_modify_input():
     # Arrange
     df = new_offers(
         [
@@ -138,3 +149,42 @@ def test_top_districts_by_offers_top_n_fewer_districts_than_n_returns_all():
 
     # Assert
     assert result == ["C", "B", "A"]
+
+
+def test_duration_offer_label_returns_dataframe():
+    # Arrange
+    df = duration_offers(
+        [
+            ("Katowice", "Bogucice", 3.0, 12),
+        ]
+    )
+
+    # Act
+    result = duration_offer_label(df)
+
+    # Assert
+    assert result.to_dict("records") == [
+        {
+            "miasto": "Katowice",
+            "dzielnica": "Bogucice",
+            "mediana_wiszenia_ofert": 3.0,
+            "liczba_ofert": 12,
+            "etykieta": "Bogucice (n=12)",
+        },
+    ]
+
+
+def test_duration_offer_label_test_on_copy_does_not_modify_input():
+    # Arrange
+    df = duration_offers(
+        [
+            ("Katowice", "Bogucice", 3.0, 12),
+        ]
+    )
+    przed = df.copy()
+
+    # Act
+    duration_offer_label(df)
+
+    # Assert
+    pd.testing.assert_frame_equal(df, przed)

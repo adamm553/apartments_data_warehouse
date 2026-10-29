@@ -332,7 +332,7 @@ Lokalny dashboard na widokach gold, w katalogu `dashboard/`. Działa tylko lokal
 
 | Plik | Opis |
 |---|---|
-| `app.py` | „Powłoka” Streamlit: połączenie z bazą (`st.connection`, wyniki zapytań w cache na godzinę) i dwie sekcje: nowe oferty per dzielnica (suwak liczby dni, wykres słupkowy) oraz dzienna mediana ceny za m² (wybór dzielnic, wykres liniowy). |
+| `app.py` | „Powłoka” Streamlit: połączenie z bazą (`st.connection`, wyniki zapytań w cache na godzinę) i trzy sekcje: nowe oferty per dzielnica (suwak liczby dni, wykres słupkowy), mediana czasu wiszenia oferty per dzielnica (wykres słupkowy z liczbą ofert w etykiecie) oraz dzienna mediana ceny za m² (wybór dzielnic, wykres liniowy). |
 | `data_prep.py` | Czyste funkcje na DataFrame, bez Streamlita (ten sam podział co DAG i `dags/apartments/`), pokryte testami w `tests/test_data_prep.py`. |
 | `.streamlit/secrets.toml.example` | Wzór danych logowania; kopia `secrets.toml` jest ignorowana przez gita. |
 
@@ -341,6 +341,10 @@ Lokalny dashboard na widokach gold, w katalogu `dashboard/`. Działa tylko lokal
 `top_districts_by_offers(df, n) -> list[str]`: z widoku `gold_median_price_by_district` zwraca `n` dzielnic z największą liczbą ofert w ostatnim dniu danych (`max(dzien)`). Służy jako domyślny wybór (`default`) w `st.multiselect`, więc zwraca listę, a nie DataFrame. Każda dzielnica ma w jednym dniu jeden wiersz (test `unique_combination_of_columns(dzien, dzielnica)`), dlatego wystarcza sortowanie bez `groupby`. Gdy dzielnic jest mniej niż `n`, zwraca wszystkie (bez błędu).
 
 Wykres mediany: lista do wyboru (`options`) to wszystkie dzielnice z **całego** widoku, a nie tylko z ostatniego dnia. Dzielnica, która w danym dniu spadła poniżej progu `median_min_offers`, znika z widoku na ten dzień, ale jej historię nadal da się wybrać. Domyślnie zaznaczone są 3 dzielnice z `top_districts_by_offers`, liczone z danych, a nie wpisane na sztywno: `default` spoza `options` kończy się `StreamlitAPIException`. Pusty wybór pokazuje komunikat i zatrzymuje skrypt (`st.stop()`) zamiast pustego wykresu. Dane mają format długi (wiersz = dzień × dzielnica), więc `st.line_chart(..., color="dzielnica")` rysuje jedną linię na dzielnicę.
+
+`duration_offer_label(df) -> DataFrame`: dokleja do wyniku `gold_time_on_market` kolumnę `etykieta` w formacie `Bogucice (n=70)`, gdzie `n` to liczba zamkniętych ofert, z których liczona jest mediana. Wykres używa jej jako osi X (`x="etykieta"`), więc przy każdym słupku widać wielkość próby: mediana z 11 ofert jest mniej pewna niż z 74. Pracuje na kopii (nie zmienia przekazanego DataFrame).
+
+Wykres czasu wiszenia: słupki posortowane malejąco po medianie, pod nagłówkiem podpis o ograniczeniu modelu (liczone są tylko oferty, które już zniknęły, patrz `gold_time_on_market`). Strażnik pustego wyboru w sekcji mediany ceny to `if/else`, a nie `st.stop()`: `st.stop()` przerywa cały skrypt, więc ukryłby też sekcje poniżej.
 
 **Uprawnienia:** dashboard łączy się rolą `dashboard_reader` tylko do odczytu (zasada najmniejszych uprawnień). Rolę tworzy się raz SQL-em (nie w zakładce *Roles* konsoli Neon, bo takie role dostają `neon_superuser`):
 
