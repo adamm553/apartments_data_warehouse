@@ -23,3 +23,10 @@ def top_districts_by_offers(df: pd.DataFrame, n: int) -> list[str]:
     )
 
     return wczoraj["dzielnica"].head(n).to_list()
+
+
+def duration_offer_label(df: pd.DataFrame) -> pd.DataFrame:
+    """Zwraca wartość `nazwa dzielnicy` + `liczba_ofert`"""
+    df = df.copy()
+    df["etykieta"] = df["dzielnica"] + " (n=" + df["liczba_ofert"].astype("str") + ")"
+    return df
