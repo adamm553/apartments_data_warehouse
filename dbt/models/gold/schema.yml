@@ -172,3 +172,71 @@ models:
         description: "Liczba zamkniętych ofert, z których liczona jest mediana (próba; warto ją czytać razem z medianą)."
         data_tests:
           - not_null
+  - name: gold_offers_with_break
+    description: >
+      Okresy wystawienia ofert („wyspy”, technika gaps and islands) z historii
+      SCD2 w `apartments_silver`. Kolejne wersje oferty należą do tej samej
+      wyspy, dopóki przerwa między nimi nie przekracza zmiennej `gap_max_days`
+      (dni); dłuższa nieobecność zaczyna nową wyspę, czyli powrót oferty na
+      rynek. Jeden wiersz to jedna wyspa jednej oferty; oferta bez przerw ma
+      jedną wyspę.
+
+      Decyzje i ograniczenia:
+      (1) próg `gap_max_days` = 4 z rozkładu przerw (1–4 dni: ~1865 przerw,
+      dłuższe: pojedyncze dziesiątki); krótsze nieobecności to zwykle braki
+      w scrapowaniu, m.in. niepełne runy 06–09.10.2026 (opis w README),
+      a nie zdjęcie oferty;
+      (2) przerwa liczona od najpóźniejszego `dbt_valid_to` ze wszystkich
+      wcześniejszych wersji, a nie od wersji poprzedniej (`lag`): silver ma
+      wersje o tym samym `dbt_valid_from` (11 wersji 0-dniowych, np. bk 4Abhw),
+      a przy remisie w `order by` kolejność jest niedeterministyczna;
+      (3) koniec aktywnej wyspy to `NULL` zamiast wartownika snapshotu
+      9999-12-31, żeby `avg()`/`percentile_cont()` go pomijały; status
+      niesie kolumna `czy_aktywna`;
+      (4) pominięte fantomowe klucze (`length(bk) <> 5`);
+      (5) oferty widoczne od pierwszego dnia danych są uwzględnione, ale
+      początek ich pierwszej wyspy to start scrapowania, a nie wystawienia
+      (dane cenzurowane lewostronnie).
+      Stan na 30.10.2026: 4181 wysp, 3716 ofert, 465 powrotów po przerwie.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - bk
+              - numer_wyspy
+      # Przerwa <= progu oznacza wyspę pociętą za drobno (tak objawił się błąd z remisem dla 4Abhw).
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression:
+              "przerwa is null or przerwa > {{ var('gap_max_days') }}"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression:
+              "(przerwa is null) = (numer_wyspy = 1)"
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression:
+              "czy_aktywna = (koniec_wyspy is null)"
+    columns:
+      - name: bk
+        description: "Identyfikator oferty z Otodom (business key)."
+        data_tests:
+          - not_null
+      - name: numer_wyspy
+        description: "Numer kolejny wyspy w obrębie oferty, od 1, w porządku chronologicznym. Wartość > 1 oznacza, że oferta wróciła po przerwie dłuższej niż `gap_max_days`."
+        data_tests:
+          - not_null
+      - name: poczatek_wyspy
+        description: "Data początku wyspy (najwcześniejsze `dbt_valid_from` jej wersji)."
+        data_tests:
+          - not_null
+      - name: koniec_wyspy
+        description: "Data końca wyspy (najpóźniejsze `dbt_valid_to` jej wersji), czyli dzień runu, w którym oferty już nie było. `NULL` dla wyspy aktywnej."
+      - name: dlugosc_wyspy
+        description: "Długość wyspy w dniach (`koniec_wyspy - poczatek_wyspy`). `NULL` dla wyspy aktywnej (długość jeszcze nieznana)."
+      - name: przerwa
+        description: "Liczba dni nieobecności oferty PRZED tą wyspą: od końca poprzedniej wyspy do początku tej. `NULL` dla pierwszej wyspy; w pozostałych zawsze większa niż `gap_max_days`."
+      - name: czy_aktywna
+        description: "Czy wyspa trwa nadal (oferta jest obecna w ostatnim runie). Aktywna może być najwyżej ostatnia wyspa oferty."
+        data_tests:
+          - not_null
