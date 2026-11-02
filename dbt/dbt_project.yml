@@ -50,3 +50,4 @@ vars:
   recommended_rooms: 3
   median_min_offers: 10
   time_on_market_min_offers: 10
+  gap_max_days: 4

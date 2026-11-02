@@ -27,7 +27,8 @@ apartments_silver         historia ofert (SCD2, snapshot dbt)       [dbt_snapsho
    ├──▶ gold_recommended_offers       nowe oferty spełniające kryteria     [dbt_run]
    ├──▶ gold_price_changes            zmiany cen ofert                     [dbt_run]
    ├──▶ gold_median_price_by_district mediana ceny za m² per dzielnica/dzień [dbt_run]
-   └──▶ gold_time_on_market           mediana czasu wiszenia per dzielnica [dbt_run]
+   ├──▶ gold_time_on_market           mediana czasu wiszenia per dzielnica [dbt_run]
+   └──▶ gold_offers_with_break        okresy wystawienia ofert („wyspy”)   [dbt_run]
    │
    ▼
 testy danych dbt                                                      [dbt_test]
@@ -141,6 +142,28 @@ Weryfikacja (28.10.2026): 494 zamknięte oferty przed filtrem fantomów (`count(
 
 Testy: `unique_combination_of_columns` (`miasto`, `dzielnica`), `not_null` na wszystkich kolumnach.
 
+### `gold_offers_with_break` (widok, model dbt)
+Okresy wystawienia ofert („wyspy”) sklejone z wersji SCD2. Jeden wiersz = jedna wyspa jednej oferty (`bk`, `numer_wyspy`). Oferta bez przerw ma jedną wyspę; każda kolejna to powrót oferty po nieobecności dłuższej niż zmienna dbt `gap_max_days` (domyślnie 4 dni).
+
+Technika *gaps and islands*, w czterech krokach (CTE):
+1. `wersje`: dla każdej wersji najpóźniejszy `dbt_valid_to` spośród **wszystkich** wcześniejszych wersji oferty (`max(...) over (... rows between unbounded preceding and 1 preceding)`),
+2. `flagi`: `nowa_wyspa = 1`, gdy to pierwsza wersja albo przerwa od tego końca jest większa niż `gap_max_days`,
+3. `wyspy`: suma narastająca flag (`sum(nowa_wyspa) over (partition by bk order by dbt_valid_from)`) = numer wyspy,
+4. `wyspy_zwiniete` i `przerwy`: `group by bk, numer_wyspy` z `min`/`max` dat, potem `lag` na wyspach daje przerwę przed każdą wyspą.
+
+Kolumny: `bk`, `numer_wyspy` (od 1), `poczatek_wyspy`, `koniec_wyspy` (`NULL` dla aktywnej), `dlugosc_wyspy` (dni, `NULL` dla aktywnej), `przerwa` (dni nieobecności **przed** wyspą, `NULL` dla pierwszej), `czy_aktywna`.
+
+Decyzje:
+- próg 4 dni z rozkładu przerw: 1-4 dni to ok. 1865 przerw, dłuższe już tylko pojedyncze dziesiątki na długość (*elbow*). Krótsze nieobecności to głównie braki w scrapowaniu, m.in. incydent 06-09.10 (przerwa 4 dni, patrz „Znane ograniczenia”), więc próg obejmuje go bez osobnej reguły,
+- nie `lag(dbt_valid_to)` w kroku 1: silver ma wersje z tym samym `dbt_valid_from` (11 wersji 0-dniowych, `dbt_valid_from = dbt_valid_to`), a przy remisie w `order by` kolejność wierszy jest niedeterministyczna. Dla `4Abhw` (wersje 22-26.10 i 22-22.10, potem 27.10) `lag` brał raz 26.10, raz 22.10 i ta sama wyspa raz była jedna, raz pocięta na dwie. Maksimum ze wszystkich poprzedników nie zależy od kolejności,
+- koniec aktywnej wyspy to `NULL`, a nie wartownik snapshotu 9999-12-31: `avg()` i `percentile_cont()` pomijają `NULL`, a `9999` liczyłyby jako tysiące lat. Status niesie `czy_aktywna`,
+- pominięte fantomowe klucze (`length(bk) <> 5`),
+- oferty z pierwszego dnia danych (02.10.2026) zostają, ale początek ich pierwszej wyspy to start scrapowania, a nie wystawienia (dane *cenzurowane lewostronnie*).
+
+Weryfikacja (30.10.2026, w Neonie przed przeniesieniem do dbt): 4181 wysp = suma flag `nowa_wyspa` (*reconciliation*), 3716 ofert = liczba wysp z `przerwa is null`, `min(przerwa) = 5`; 465 powrotów ofert po przerwie. Mutation test (02.11.2026): `lag` z wymuszonym „pechowym” rozstrzygnięciem remisu (`order by dbt_valid_from, dbt_valid_to desc`) wywala test przerwy; zwykły `lag` przeszedł testy, bo remis ułożył się akurat szczęśliwie.
+
+Testy: `unique_combination_of_columns` (`bk`, `numer_wyspy`), `expression_is_true`: `przerwa is null or przerwa > gap_max_days` (łapie wyspy pocięte za drobno), `(przerwa is null) = (numer_wyspy = 1)`, `czy_aktywna = (koniec_wyspy is null)`; `not_null` na `bk`, `numer_wyspy`, `poczatek_wyspy`, `czy_aktywna`.
+
 ## Taski DAG-a `apartment_scrapper`
 
 | Task | Opis |
@@ -153,7 +176,7 @@ Testy: `unique_combination_of_columns` (`miasto`, `dzielnica`), `not_null` na ws
 | `dbt_deps` | `dbt deps`: pobiera paczki dbt (`dbt_utils`) według `package-lock.yml`. |
 | `dbt_test_staging` | `dbt test --store-failures --select source:otodom.stg_apartments --target-path target_staging`: testy stagingu (zakresy, procent `NULL`) **przed** snapshotem. Błąd (`error`) zatrzymuje snapshot, żeby złe dane nie trafiły do historii SCD2. Na początku usuwa stare `run_results.json` z obu katalogów artefaktów, żeby raport jakości nie przeczytał wyników z poprzedniego runu. Artefakty zapisuje do osobnego katalogu `dbt/target_staging/`, bo każda komenda dbt nadpisuje `run_results.json`. |
 | `dbt_snapshot` | `dbt snapshot --vars 'run_date: {{ ds }}'`: aktualizuje historię `apartments_silver`, z datą logiczną runu jako `dbt_valid_from`. |
-| `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`, `gold_price_changes`, `gold_median_price_by_district`, `gold_time_on_market`). |
+| `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`, `gold_price_changes`, `gold_median_price_by_district`, `gold_time_on_market`, `gold_offers_with_break`). |
 | `dbt_test` | `dbt test --store-failures --exclude source:otodom.stg_apartments`: pozostałe testy danych (snapshot, gold); testy stagingu wykonał już `dbt_test_staging`. Błędne wiersze trafiają do schematu `public_dbt_test__audit`. |
 | `send_recommendations` | Po `dbt_test` (przy błędzie testów rekomendacje nie są wysyłane, raport jakości tak): pobiera z modelu `gold_recommended_offers` oferty z dnia `ds` (5 z najniższą ceną za m²) i wysyła je na Telegram: nagłówek z datą + linia na ofertę (dzielnica i link `https://www.otodom.pl/pl/oferta/ID<bk>`). Gdy brak ofert, wysyła komunikat „Brak polecanych ofert”. |
 | `send_price_drops` | Po `dbt_test`, równolegle z `send_recommendations` (przy błędzie testów nie jest wysyłany: błędny test gold może oznaczać błędne dane w `gold_price_changes`): pobiera z `gold_price_changes` obniżki z dnia `ds` (`roznica_cen_procentowo < 0`, 10 największych procentowo), formatuje je funkcją `reports.format_price_drops` i wysyła na Telegram. |
@@ -432,6 +455,7 @@ Wartości zmiennych trzymaj w `dbt/.env` (plik jest ignorowany przez gita) w pos
 | `gold_price_changes` | zmiany cen ofert z historii SCD2 (funkcja okna `lag`) |
 | `gold_median_price_by_district` | mediana ceny za m² per dzielnica i dzień (kalendarz + zapytanie „as of”); próg liczby ofert: zmienna `median_min_offers` |
 | `gold_time_on_market` | mediana czasu wiszenia zamkniętych ofert per miasto i dzielnica; próg liczby ofert: zmienna `time_on_market_min_offers` |
+| `gold_offers_with_break` | okresy wystawienia ofert (gaps and islands na SCD2); próg przerwy: zmienna `gap_max_days` |
 | `macros/snapshot_get_time.sql` | nadpisuje czas snapshotu datą `run_date` przekazaną z Airflow (`ds`); bez niej używa aktualnego czasu |
 | `migrations/` | jednorazowe skrypty zmian danych (uruchamiane ręcznie w transakcji, przy wstrzymanym DAG-u) |
 
@@ -529,7 +553,7 @@ Raporty liczące średnie (np. cena za m² per dzielnica) powinny te przypadki o
 
 ## Znane ograniczenia i plany
 
-- Do 18.10.2026 scraper kończył na pierwszej stronie bez nowych ID (ok. 35-43 strona). Pierwszy pełny run (20.10.2026) pokazał, że to zatrzymanie gubiło niewiele: z 80 stron wyników pobrano 2184 unikalne oferty (wcześniej ok. 2000-2300), a strony 41-80 zawierały razem ok. 600 artykułów, od ok. 65. strony po 1-3. Historia SCD2 sprzed tej daty może więc mieć pojedyncze fałszywe „zniknięcia” ofert z końcowych stron, ale nie systematyczną lukę.
+- Do 18.10.2026 scraper kończył na pierwszej stronie bez nowych ID (ok. 35-43 strona). Pierwszy pełny run (20.10.2026) pokazał, że to zatrzymanie gubiło niewiele: z 80 stron wyników pobrano 2184 unikalne oferty (wcześniej ok. 2000-2300), a strony 41-80 zawierały razem ok. 600 artykułów, od ok. 65. strony po 1-3. Historia SCD2 sprzed tej daty ma przez to fałszywe „zniknięcia” ofert z końcowych stron, a analiza przerw (29.10.2026) pokazała, że nie są one pojedyncze. **Incydent 06-09.10.2026:** runy 06, 08 i 09.10 zebrały po ok. 1630-1660 ofert zamiast ok. 2000 (bronze), więc snapshot zamknął 06.10 ok. 211 ofert, które wróciły dopiero 10.10 (przerwa 4 dni). Run 07.10 miał normalną liczbę ofert (2033), ale tylko 8 z tych 211: przesuwające się wyniki i wczesne zatrzymanie sprawiały, że nawet „pełny” run zbierał inny zestaw ofert. Liczba wierszy nie jest więc miarą kompletności. Logi Airflow z tego okresu są już usunięte (retencja), przyczynę ustalono z bronze. Skala w całej historii (do 29.10.2026): 2549 przerw w 1088 ofertach, ponad połowa (1058) trwa 1 dzień (oferta zgubiona w jednym runie), a nietypowy „garb” przy 4 dniach (300 przerw wobec 180 przy 3 dniach) to właśnie ten incydent. Modele liczące czas na historii muszą traktować krótkie przerwy jako ciągłość (np. `gold_time_on_market` liczy `max - min`, a `gold_offers_with_break` skleja przerwy do `gap_max_days` = 4 dni w jedną wyspę).
 - Otodom zwraca czasem w środku wyników strony z kilkoma ofertami zamiast ok. 60 (potwierdzone w przeglądarce 19.10.2026; HTML i `__NEXT_DATA__` mają wtedy tyle samo ogłoszeń). To one zatrzymywały dawną heurystykę „brak nowych ID” i chwilową wersję z ponawianiem „chudych” stron (18-19.10). Scraper przyjmuje je normalnie; kompletność ocenia log z `totalItems`, a twardą ochroną przed niepełnym snapshotem jest sanity check liczby ofert.
 - Do 22.10.2026 przez XCom przechodziła lista HTML ofert (ok. 18 kB na `<article>`, ok. 48 MB na run). Od przełączenia na JSON przechodzą odchudzone ogłoszenia (kilka pól na ogłoszenie).
 - **Fantomowe klucze ofert (dawny parser HTML, do 22.10.2026).** Parser HTML (`get_apartment_id`) brał ID z pierwszego linku w karcie oferty, a w części kart ten link prowadzi gdzie indziej: do inwestycji deweloperskiej (ID liczbowe, 7-8 znaków, np. `11570394`) albo do ogłoszenia „polecanego” (`/hpr/...`, 6 znaków, np. `9P5lkd`). Taki wiersz ma dane innej oferty pod cudzym kluczem: pod jednym ID inwestycji pojawiają się z dnia na dzień różne lokale, co w silver wygląda na częste zmiany ceny (np. `11570394`: 10 wersji, cztery różne mieszkania), a fantom `/hpr/` duplikuje istniejącą ofertę. Skala: 19 z ok. 3400 kluczy w bronze (stan na 21.10.2026; wszystkie poprawne klucze mają 5 znaków). Wiersze zostają w historii (silver to zapis tego, co zebrano); nowe wykrywa test `LENGTH(bk) = 5` na stagingu, przyczynę usunie przejście na JSON `__NEXT_DATA__` (każde ogłoszenie ma tam własny `slug`), a raporty z historii cen muszą te klucze pomijać. Od przełączenia na JSON (22.10.2026) nowe fantomy nie powinny powstawać; test powinien zgłaszać 0 wierszy.
@@ -569,6 +593,8 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 - [x] Model gold: zmiany cen ofert na historii SCD2 (`gold_price_changes`, 23.10.2026).
 - [x] Model gold: mediana ceny za m² per dzielnica i dzień (`gold_median_price_by_district`, 27.10.2026).
 - [x] Model gold: mediana czasu wiszenia oferty per dzielnica (`gold_time_on_market`, 28.10.2026).
+- [x] Model gold: okresy wystawienia ofert, gaps and islands (`gold_offers_with_break`, 02.11.2026).
+- [ ] `gold_time_on_market`: oferta zamknięta dopiero po nieobecności dłuższej niż `gap_max_days` (dziś oferta zgubiona w ostatnim runie liczy się jako zamknięta).
 - [x] Dashboard Streamlit na warstwie gold: nowe oferty per dzielnica (27.10.2026).
 - [x] Dashboard: wykres mediany ceny za m² w czasie (28.10.2026).
 - [ ] Dashboard: zrzut ekranu w README.
@@ -576,6 +602,7 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 **Etap 4: rozszerzenia (opcjonalne)**
 - [ ] Rynek pierwotny jako drugie źródło danych.
 - [ ] Kolejne miasta.
+- [ ] Duplikaty biznesowe: ta sama nieruchomość pod różnymi `bk` (np. `4Bx91` i `4BxbR`, identyczne obniżki tego samego dnia). Najpierw eksploracja (self-join po atrybutach, uwaga na rynek pierwotny), deduplikacja w gold (np. powiadomienia), nie w silver.
 - [ ] Wykrywanie „okazji”: oferty tańsze niż wynika z dzielnicy, metrażu i piętra.
 
 **Kryteria ukończenia (Definition of Done)**
