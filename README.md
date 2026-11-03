@@ -551,6 +551,17 @@ Testy nie łączą się z internetem: `tests/test_scraping.py` podaje do `fetch_
 
 Raporty liczące średnie (np. cena za m² per dzielnica) powinny te przypadki odfiltrować.
 
+**Powiązane oferty pod różnymi `bk` (duplikaty biznesowe).** To samo mieszkanie bywa wystawione kilka razy, np. przez kilka biur przy umowie otwartej. `bk` jest unikalny, więc żaden test kluczy tego nie wykrywa. Analiza `dbt/analyses/price_changes_duplicates.sql` szuka par ofert, które zmieniły cenę **tego samego dnia z tej samej kwoty na tę samą** (self-join `gold_price_changes`, warunek `a.bk < b.bk` daje każdą parę raz). Porównanie po atrybutach (pokoje, metraż) nie działa: pierwsza znaleziona para (`4Bx91` / `4BxbR`) miała różne pokoje i powierzchnię, a tę samą cenę i prawie te same zdjęcia.
+
+Wynik (03.11.2026): 9 zgodnych zmian cen w 8 parach (ok. 0,4% ofert), 1 para z różnymi dzielnicami (sąsiednie Śródmieście / Zawodzie). Ręczna weryfikacja 4 par w ogłoszeniach:
+- 2 duplikaty (to samo mieszkanie, np. te same wizualizacje u dwóch sprzedawców),
+- 1 nierozstrzygnięta (`4DuJn` / `4DuZB`: inni sprzedawcy i zdjęcia, reszta identyczna; umowa otwarta albo identyczne lokale),
+- 1 nie-duplikat (`4AwHM` / `4x65X`: dwa mieszkania z jednej inwestycji na różnych piętrach, jedno z rynku pierwotnego, drugie z wtórnego, mimo dwóch wspólnych obniżek).
+
+Metoda dobrze wykrywa oferty o **wspólnym źródle ceny** (ten sam właściciel, deweloper lub cennik), ale nie rozstrzyga, czy to **to samo mieszkanie** (ok. 2 z 4). Dlatego oferty **nie są deduplikowane**: automatyczne usuwanie wyrzucałoby prawdziwe, osobne oferty, a przy tej skali wpływ na mediany jest pomijalny. Słabszym dowodem są zgodne obniżki o okrągłe kwoty w popularnym segmencie (np. 349 000 → 339 000), bo zdarzają się przypadkiem; nietypowe kwoty (1 489 000 → 1 340 000) są mocniejsze. Obserwacja: pary wystawione jednocześnie mają bliskie `bk` (np. `4DuJn` / `4DuZB`), co sugeruje, że Otodom nadaje ID kolejno; to wskazówka do ręcznej oceny, nie reguła. Do ponownej oceny, gdy liczba par wyraźnie wzrośnie.
+
+**Rynek pierwotny jest już w danych.** Wyniki wyszukiwania Otodom obejmują część ofert deweloperskich (np. `4AwHM`), więc dane nie są wyłącznie rynkiem wtórnym, choć scraper nie pobiera osobno ofert z rynku pierwotnego.
+
 ## Znane ograniczenia i plany
 
 - Do 18.10.2026 scraper kończył na pierwszej stronie bez nowych ID (ok. 35-43 strona). Pierwszy pełny run (20.10.2026) pokazał, że to zatrzymanie gubiło niewiele: z 80 stron wyników pobrano 2184 unikalne oferty (wcześniej ok. 2000-2300), a strony 41-80 zawierały razem ok. 600 artykułów, od ok. 65. strony po 1-3. Historia SCD2 sprzed tej daty ma przez to fałszywe „zniknięcia” ofert z końcowych stron, a analiza przerw (29.10.2026) pokazała, że nie są one pojedyncze. **Incydent 06-09.10.2026:** runy 06, 08 i 09.10 zebrały po ok. 1630-1660 ofert zamiast ok. 2000 (bronze), więc snapshot zamknął 06.10 ok. 211 ofert, które wróciły dopiero 10.10 (przerwa 4 dni). Run 07.10 miał normalną liczbę ofert (2033), ale tylko 8 z tych 211: przesuwające się wyniki i wczesne zatrzymanie sprawiały, że nawet „pełny” run zbierał inny zestaw ofert. Liczba wierszy nie jest więc miarą kompletności. Logi Airflow z tego okresu są już usunięte (retencja), przyczynę ustalono z bronze. Skala w całej historii (do 29.10.2026): 2549 przerw w 1088 ofertach, ponad połowa (1058) trwa 1 dzień (oferta zgubiona w jednym runie), a nietypowy „garb” przy 4 dniach (300 przerw wobec 180 przy 3 dniach) to właśnie ten incydent. Modele liczące czas na historii muszą traktować krótkie przerwy jako ciągłość (np. `gold_time_on_market` liczy `max - min`, a `gold_offers_with_break` skleja przerwy do `gap_max_days` = 4 dni w jedną wyspę).
@@ -600,9 +611,9 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 - [ ] Dashboard: zrzut ekranu w README.
 
 **Etap 4: rozszerzenia (opcjonalne)**
-- [ ] Rynek pierwotny jako drugie źródło danych.
+- [ ] Rynek pierwotny jako drugie źródło danych (część ofert deweloperskich już trafia z wyników wyszukiwania, patrz „Znane cechy danych”).
 - [ ] Kolejne miasta.
-- [ ] Duplikaty biznesowe: ta sama nieruchomość pod różnymi `bk` (np. `4Bx91` i `4BxbR`, identyczne obniżki tego samego dnia). Najpierw eksploracja (self-join po atrybutach, uwaga na rynek pierwotny), deduplikacja w gold (np. powiadomienia), nie w silver.
+- [x] Duplikaty biznesowe: eksploracja (`dbt/analyses/price_changes_duplicates.sql`, 03.11.2026); decyzja: bez deduplikacji, opis w „Znane cechy danych”.
 - [ ] Wykrywanie „okazji”: oferty tańsze niż wynika z dzielnicy, metrażu i piętra.
 
 **Kryteria ukończenia (Definition of Done)**
