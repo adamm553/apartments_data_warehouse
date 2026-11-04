@@ -568,6 +568,18 @@ Metoda dobrze wykrywa oferty o **wspólnym źródle ceny** (ten sam właściciel
 
 Co trzecia oferta kończy się na „…9 000” (399 000 zamiast 400 000), co piąta jest okrągła, a najrzadsza jest jedynka, czyli cena tuż nad progiem (401 000). Skutki dla analiz: ceny skupiają się tuż pod okrągłymi kwotami, więc progi typu „do 450 tys.” (`recommended_max_price`) obejmują dużo ofert z samej krawędzi; a zgodna obniżka na „…9 000” u dwóch ofert jest słabym dowodem duplikatu (patrz wyżej). Zapytanie: `dbt/analyses/charm_pricing.sql`. Liczone na aktualnych wersjach, bo wszystkie wersje SCD2 liczyłyby wielokrotnie oferty z wieloma obniżkami, które zwykle lądują na 9.
 
+**Wersje SCD2, które nie są zmianą oferty.** Snapshot tworzy nową wersję, gdy zmieni się którakolwiek z 8 kolumn `check_cols`. Analiza `dbt/analyses/snapshot_version_artifacts.sql` porównuje każdą wersję z poprzednią (`lag` po kolumnach, `is distinct from`, żeby zmiana `NULL` → wartość też się liczyła) i wyróżnia **artefakty**: wersje, które stykają się z poprzednią (`dbt_valid_from` = poprzedni `dbt_valid_to`), a żadna kolumna się nie zmieniła. Stan na 04.11.2026: 428 artefaktów w 8 dniach, wszystkie do 22.10:
+
+| okres | dni | artefakty | przyczyna |
+|---|---|---|---|
+| ręczne SCD2 (do 14.10) | 05, 07, 12, 13, 14.10 | 349 | powtórzone runy tego samego dnia; migracja 001 usunęła wersje 0-dniowe, zostawiając „szwy” w miejscu, gdzie oferta była zamknięta i otwarta ponownie |
+| przejście na dbt | 15.10 | 51 | dzień migracji |
+| snapshot dbt | 16.10, 22.10 | 28 | powtórzone runy przy zmianach w pipeline (22.10: wdrożenie parsera JSON) |
+
+Przykład: `4u8YP` ma wersję `[13.10, 14.10)`, identyczną we wszystkich kolumnach z poprzednią `[09.10, 13.10)`. Mechanizm: run doszedł do snapshotu z niepełnymi danymi i zamknął ofertę z datą `ds`, a ponowny run z tym samym `ds` otworzył ją na nowo (`dbt_valid_from` to `ds`, a nie czas zegarowy). Ponowne uruchomienie jest więc bezpieczne, gdy pierwsza próba **nie doszła** do `dbt_snapshot` (np. 02.11.2026: `extract_data` padł na braku internetu, *Clear* nie dał żadnego artefaktu). Artefakty nie psują zapytań „stan na dzień”, wysp ani `gold_price_changes` (test `cena <> poprzednia_cena`), ale zawyżają każdą statystykę liczby zmian. Ten sam mechanizm daje **wersje 0-dniowe** (`dbt_valid_from = dbt_valid_to`): 11, w tym 1 fantom, powstałe po migracji 002 (15.10.2026), która usunęła wcześniejsze.
+
+**Zmiana parsera 22.10.2026 jako zmiana danych.** Tego dnia 184 wersje zmieniły kolumny (zwykle 10-70 dziennie), głównie `ulica`: 86 zmian wobec 2 dzień później. Parser HTML nie podawał ulicy dla części ofert (`NULL`), a JSON `__NEXT_DATA__` podaje (np. `NULL` → `Gdańska`); część ulic zmieniła też zapis (`Marii Skłodowskiej-Curie` → `M. Curie-Skłodowskiej`). Snapshot uznał to za zmiany ofert, więc 22.10 ma sztucznie dużo nowych wersji. Kolumna `ulica` to tekst wpisywany przez sprzedawców (np. `al.Korfantego`, `Aleja Wojciecha Korfantego`, `skwer Skwer Roberta Oszka`, `Osiedle Ligota Park!!!`), więc bez normalizacji nie nadaje się do grupowania ani łączenia.
+
 **Rynek pierwotny jest już w danych.** Wyniki wyszukiwania Otodom obejmują część ofert deweloperskich (np. `4AwHM`), więc dane nie są wyłącznie rynkiem wtórnym, choć scraper nie pobiera osobno ofert z rynku pierwotnego.
 
 ## Znane ograniczenia i plany
