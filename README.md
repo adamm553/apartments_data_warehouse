@@ -560,6 +560,14 @@ Wynik (03.11.2026): 9 zgodnych zmian cen w 8 parach (ok. 0,4% ofert), 1 para z r
 
 Metoda dobrze wykrywa oferty o **wspólnym źródle ceny** (ten sam właściciel, deweloper lub cennik), ale nie rozstrzyga, czy to **to samo mieszkanie** (ok. 2 z 4). Dlatego oferty **nie są deduplikowane**: automatyczne usuwanie wyrzucałoby prawdziwe, osobne oferty, a przy tej skali wpływ na mediany jest pomijalny. Słabszym dowodem są zgodne obniżki o okrągłe kwoty w popularnym segmencie (np. 349 000 → 339 000), bo zdarzają się przypadkiem; nietypowe kwoty (1 489 000 → 1 340 000) są mocniejsze. Obserwacja: pary wystawione jednocześnie mają bliskie `bk` (np. `4DuJn` / `4DuZB`), co sugeruje, że Otodom nadaje ID kolejno; to wskazówka do ręcznej oceny, nie reguła. Do ponownej oceny, gdy liczba par wyraźnie wzrośnie.
 
+**Ceny psychologiczne (charm pricing).** Cyfra tysięcy ceny (`floor(cena / 1000)::int % 10`) w aktualnych ofertach (jedna wersja na ofertę, bez fantomów i ofert bez ceny; 2142 oferty, 04.11.2026) jest daleka od rozkładu równomiernego (~10% na cyfrę):
+
+| cyfra | 9 | 0 | 5 | 4 | 8 | 7 | 6 | 3 | 2 | 1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| % ofert | 32,6 | 20,7 | 13,2 | 5,8 | 5,7 | 5,0 | 4,7 | 4,6 | 4,0 | 3,6 |
+
+Co trzecia oferta kończy się na „…9 000” (399 000 zamiast 400 000), co piąta jest okrągła, a najrzadsza jest jedynka, czyli cena tuż nad progiem (401 000). Skutki dla analiz: ceny skupiają się tuż pod okrągłymi kwotami, więc progi typu „do 450 tys.” (`recommended_max_price`) obejmują dużo ofert z samej krawędzi; a zgodna obniżka na „…9 000” u dwóch ofert jest słabym dowodem duplikatu (patrz wyżej). Zapytanie: `dbt/analyses/charm_pricing.sql`. Liczone na aktualnych wersjach, bo wszystkie wersje SCD2 liczyłyby wielokrotnie oferty z wieloma obniżkami, które zwykle lądują na 9.
+
 **Rynek pierwotny jest już w danych.** Wyniki wyszukiwania Otodom obejmują część ofert deweloperskich (np. `4AwHM`), więc dane nie są wyłącznie rynkiem wtórnym, choć scraper nie pobiera osobno ofert z rynku pierwotnego.
 
 ## Znane ograniczenia i plany
