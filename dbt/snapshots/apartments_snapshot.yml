@@ -15,6 +15,14 @@ snapshots:
       check_cols: [cena, tytul, pokoje, powierzchnia, ulica, dzielnica, miasto, piętro]
       hard_deletes: invalidate
       dbt_valid_to_current: "'9999-12-31'::timestamp"
+    data_tests:
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression:
+              "dbt_valid_from < dbt_valid_to"
+          config:
+            severity: warn
+            where: "dbt_valid_from > '2026-10-22'" # Wersje 0-dniowe do 22.10.2026 są znane i opisane w README; test łapie nowe.
     columns:
       - name: bk
         description: "Identyfikator oferty z Otodom (business key). Ta sama oferta ma tyle wierszy, ile wersji."
