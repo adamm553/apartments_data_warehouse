@@ -3,6 +3,8 @@ import re
 
 import pandas as pd
 
+from .config import CITIES
+
 logger = logging.getLogger(__name__)
 
 
@@ -72,7 +74,7 @@ def clean_offers(df: pd.DataFrame) -> pd.DataFrame:
     """Przyjmuje surowy dataframe z mieszkaniami, czyści go przy pomocy funkcji pomocninczych (clean_floor, clean_rooms, clean_area, clean_price, clean_street), usuwa wiersze, gdzie powierzchnia albo pokoje zawierają "-" i zwraca nowy dataframe. Usuwa kolumny id i data_dodania. Daje filtr miasta."""
     df = df[~df["powierzchnia"].str.contains("-", na=False)]
     df = df[~df["pokoje"].str.contains("-", na=False)]
-    df = df[df["miasto"] == "Katowice"]
+    df = df[df["miasto"].isin(CITIES.values())]
     df = df.copy().reset_index(drop=True)
     df["piętro"] = df["piętro"].map(clean_floor)
     df["pokoje"] = df["pokoje"].map(clean_rooms)

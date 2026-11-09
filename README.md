@@ -67,7 +67,7 @@ Codzienny snapshot ofert w surowej postaci (wszystkie kolumny jako tekst).
 - Klucz unikalny: `(bk, data_dodania)`. Ponowne uruchomienie tego samego dnia nadpisuje wiersze (upsert), a nie tworzy duplikatów.
 
 ### `stg_apartments`
-Tabela robocza: oczyszczony snapshot **tylko z bieżącego runu** (typy liczbowe, filtr na Katowice). Nadpisywana przy każdym uruchomieniu.
+Tabela robocza: oczyszczony snapshot **tylko z bieżącego runu** (typy liczbowe, filtr na miasta z `CITIES`). Nadpisywana przy każdym uruchomieniu.
 
 ### `apartments_silver` (SCD typu 2, snapshot dbt)
 Historia ofert budowana przez `dbt snapshot`. Każda zmiana danych oferty tworzy nową wersję wiersza.
@@ -199,6 +199,7 @@ Uwaga: nowe DAG-i są domyślnie wstrzymane (`AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_
 dags/
 ├── apartment_scrapper.py     definicja DAG-a; taski to cienkie warstwy wywołujące moduły
 └── apartments/               logika biznesowa, niezależna od Airflow (poza notifications)
+    ├── config.py             konfiguracja wspólna dla modułów (lista miast CITIES)
     ├── scraping.py           pobieranie stron wyników z Otodom
     ├── notifications.py      wiadomości na Telegram, callbacki DAG-a
     ├── parsing.py            parsowanie ogłoszeń z JSON-a __NEXT_DATA__ do słowników (surowe wartości)
@@ -222,15 +223,23 @@ Zasada podziału: moduły w `apartments/` nie importują Airflow (wyjątek: `not
 cd dags && python3 -c "from apartments.scraping import fetch_offers; html, n = fetch_offers(max_pages=1); print(n, len(html))"
 ```
 
+### `apartments/config.py`
+
+Konfiguracja wspólna dla kilku modułów; niczego nie importuje, żeby `cleansing.py` nie zależał od scrapera.
+
+| Element | Opis |
+|---|---|
+| `CITIES` | Miasta do pobrania: klucz to fragment ścieżki w URL Otodom (`katowice`), wartość to nazwa miasta w danych (`miasto` z `__NEXT_DATA__`, `Katowice`). Scraper iteruje po kluczach, `clean_offers` filtruje po wartościach. Dodanie miasta = jedna linia; obie formy trzeba sprawdzić na Otodom, bo literówka w nazwie po cichu odfiltruje wszystkie oferty miasta. |
+
 ### `apartments/scraping.py`
 
 | Element | Opis |
 |---|---|
 | `HEADERS`, `MAX_PAGES`, `BASE_URL` | Stałe: nagłówki HTTP (User-Agent przeglądarki), limit stron (150), bazowy URL wyników Otodom. |
 | `PAGE_PAUSE` | Przerwa przed każdym żądaniem (5 s), żeby nie obciążać Otodom. |
-| `fetch_page(session, page) -> str` | Jedno żądanie: przerwa `PAGE_PAUSE`, GET strony wyników, `raise_for_status()`, zwraca HTML. Ponawianie przy timeoutach i 429/5xx zapewnia sesja z `build_session()`. |
+| `fetch_page(session, page, city) -> str` | Jedno żądanie: przerwa `PAGE_PAUSE`, GET strony `page` wyników dla miasta `city` (klucz z `CITIES`), `raise_for_status()`, zwraca HTML. Ponawianie przy timeoutach i 429/5xx zapewnia sesja z `build_session()`. |
 | `build_session() -> requests.Session` | Sesja HTTP z ponawianiem (`urllib3.Retry` przez `HTTPAdapter`): do 3 ponowień z przerwami 2/4/8 s przy timeoucie, błędzie połączenia i odpowiedziach `408`/`429`/`5xx` (przy `429`/`503` respektuje nagłówek `Retry-After`). `403` i `404` nie są ponawiane. Dzięki temu chwilowy timeout nie przerywa całego scrapingu (retry Airflow zaczynałby od strony 1). |
-| `fetch_offers(max_pages=MAX_PAGES, session=None) -> tuple[list[dict], int]` | Pobiera stronę 1, odczytuje z niej paginację (`parsing.get_pagination`) i pobiera strony `1..totalPages` (najwyżej `max_pages`, z ostrzeżeniem przy przycięciu). Z każdej strony bierze ogłoszenia z JSON-a `__NEXT_DATA__` (`parsing.get_listing_items`) i odchudza je (`parsing.slim_listing_item`). Strony z małą liczbą ogłoszeń są przyjmowane (Otodom zwraca je czasem w środku wyników). Strona bez `__NEXT_DATA__` przerywa scraping `ValueError` z numerem strony (oryginalny wyjątek dołączony przez `raise ... from`). Na końcu loguje liczbę unikalnych mieszkań i, jeśli Otodom podał `totalItems`, ich procent. Zwraca krotkę: odchudzone ogłoszenia (także inwestycje i duplikaty, które filtruje `parse_listing_items`) oraz liczbę unikalnych mieszkań (`estate == FLAT`). Pokryty testami w `tests/test_scraping.py` (fałszywa sesja zamiast sieci). |
+| `fetch_offers(max_pages=MAX_PAGES, session=None) -> tuple[list[dict], int]` | Dla każdego miasta z `CITIES` (jedna wspólna sesja) pobiera stronę 1, odczytuje z niej paginację (`parsing.get_pagination`) i pobiera strony `1..totalPages` (najwyżej `max_pages`, z ostrzeżeniem przy przycięciu). Z każdej strony bierze ogłoszenia z JSON-a `__NEXT_DATA__` (`parsing.get_listing_items`) i odchudza je (`parsing.slim_listing_item`). Strony z małą liczbą ogłoszeń są przyjmowane (Otodom zwraca je czasem w środku wyników). Strona bez `__NEXT_DATA__` przerywa scraping `ValueError` z numerem strony i miastem (oryginalny wyjątek dołączony przez `raise ... from`). Po każdym mieście loguje liczbę jego unikalnych mieszkań i, jeśli Otodom podał `totalItems`, ich procent; na końcu sumę. Zwraca krotkę: odchudzone ogłoszenia ze wszystkich miast w **jednej** liście (także inwestycje i duplikaty, również między miastami, bo wyniki Otodom dla miasta zawierają czasem oferty z sąsiednich; usuwa je `parse_listing_items`) oraz liczbę unikalnych mieszkań (`estate == FLAT`) łącznie. Pokryty testami w `tests/test_scraping.py` (fałszywa sesja zamiast sieci). |
 
 ### `apartments/parsing.py`
 
@@ -259,7 +268,7 @@ Bez Airflow i bez bazy: dostaje i zwraca DataFrame / pojedyncze wartości. Odczy
 | `clean_rooms(text) -> int \| None` | Liczba pokoi. |
 | `clean_floor(text) -> int \| None` | Piętro: parter = 0, `Brak danych` = -1. |
 | `clean_street(text) -> str \| None` | Ulica bez prefiksu `ul.`. |
-| `clean_offers(df) -> DataFrame` | Filtruje wiersze (zakresy `-`, tylko Katowice), stosuje funkcje `clean_*` do kolumn (`Series.map`), usuwa `id` i `data_dodania`, resetuje indeks. |
+| `clean_offers(df) -> DataFrame` | Filtruje wiersze (zakresy `-`, tylko miasta z `CITIES`), stosuje funkcje `clean_*` do kolumn (`Series.map`), usuwa `id` i `data_dodania`, resetuje indeks. |
 
 Szczegółowe reguły: sekcja „Czyszczenie danych (staging)”. Uwaga: pomiar pokazał, że `map` z funkcjami Pythona jest przy ~3000 wierszy tak samo szybki jak wersja wektorowa pandas (ok. 3 ms), więc wybrano wersję łatwiejszą do testowania.
 
@@ -320,7 +329,7 @@ Reguły są zaimplementowane w `dags/apartments/cleansing.py` (funkcje `clean_*`
 
 Filtry wierszy (stosowane do surowego tekstu, **przed** czyszczeniem wartości):
 - odrzucane są oferty, w których `powierzchnia` lub `pokoje` zawierają `-` (inwestycje deweloperskie z zakresami, np. `40-65 m²`; po czyszczeniu dałyby `4065.0`),
-- zostają tylko oferty z `miasto = 'Katowice'`,
+- zostają tylko oferty z miast z `CITIES` (`config.py`; obecnie `miasto = 'Katowice'`),
 - usuwane są kolumny `id` i `data_dodania`.
 
 > Każda zmiana reguł czyszczenia zmienia wartości porównywane w SCD2, więc przy kolejnym runie wszystkie dotknięte oferty zostaną uznane za „zmienione”. Po takiej zmianie w fazie testów najprościej wyczyścić `apartments_silver` (`TRUNCATE`) i zbudować historię od nowa.
@@ -517,6 +526,7 @@ Uruchomienie: `dbt test` (w katalogu `dbt/`). Testy sprawdzają dane w bazie, a 
 | `not_null` na `bk` w `apartments_silver` | generic (YAML w `snapshots/apartments_snapshot.yml`) | każda wersja oferty ma klucz |
 | `unique` na `bk` z `where: dbt_valid_to = '9999-12-31'` | generic z filtrem | każda oferta ma najwyżej jedną aktualną wersję (odpowiednik `UNIQUE(bk, valid_to)` w ręcznym SCD2) |
 | `tests/assert_bk_unique_current_versions.sql` | singular (własne zapytanie, zwraca błędne wiersze) | to samo co powyżej; przykład testu singular |
+| `unique` na `stg_apartments.bk` | generic, na źródle | każda oferta występuje w stagingu raz. Snapshot wymaga unikalnego `unique_key`; duplikat (np. ta sama oferta w wynikach dwóch miast, gdyby ominęła deduplikację w `parse_listing_items`) mógłby dać dwie aktualne wersje w silverze. Błąd zatrzymuje snapshot |
 | `dbt_utils.accepted_range` na `stg_apartments` (`cena`, `powierzchnia`, `pokoje`) | generic z paczki `dbt_utils`, na **źródle** | zakresy: cena 100 tys.–10 mln zł, powierzchnia 10–250 m², pokoje 1–10. `warn_if: ">0"` (nietypowe oferty, np. udziały, tylko ostrzegają), `error_if: ">20"` (masowe przekroczenie = prawdopodobny błąd parsowania, blokuje). `NULL` przechodzi test (brak wartości to osobny problem) |
 | `dbt_utils.accepted_range` na `stg_apartments.piętro` | generic, na źródle | -1–10, `severity: error` bez progu: wartość spoza zakresu może wynikać tylko z błędu w `clean_floor` |
 | `null_percent_below` na `stg_apartments` (`cena` < 5%, `powierzchnia` < 2%, `pokoje` < 2%) | własny generic (`tests/generic/null_percent_below.sql`), na źródle | odsetek `NULL` w kolumnie; pojedyncze braki są normalne (np. „zapytaj o cenę”, ok. 1,7% ofert), skok powyżej progu oznacza zmianę strony lub błąd parsera. Przekroczenie = `error`, który zatrzymuje snapshot |
