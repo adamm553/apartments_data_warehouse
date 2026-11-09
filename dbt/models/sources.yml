@@ -9,8 +9,8 @@ sources:
     tables:
       - name: stg_apartments
         description: >
-          Oczyszczony snapshot ofert z bieżącego runu DAG-a (tylko Katowice,
-          typy liczbowe). Ładowany przez task `create_staging_table` i nadpisywany
+          Oczyszczony snapshot ofert z bieżącego runu DAG-a (tylko miasta z `CITIES`
+          w `dags/apartments/config.py`, typy liczbowe). Ładowany przez task `create_staging_table` i nadpisywany
           przy każdym uruchomieniu. Jeden wiersz to jedna oferta.
         data_tests:
           - dbt_utils.expression_is_true:
@@ -100,3 +100,5 @@ sources:
               Przykładowe błędne bk: 9P5lkd, 11570394.
               Wartości te mogą być wynikiem z inwestycji albo
               promowanych ofert. (stan na 21.10)
+            data_tests:
+              - unique

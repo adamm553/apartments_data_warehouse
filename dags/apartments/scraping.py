@@ -5,6 +5,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
+from .config import CITIES
 from .parsing import (
     get_listing_id,
     get_listing_items,
@@ -19,6 +20,7 @@ HEADERS = {
 MAX_PAGES = 150
 BASE_URL = "https://www.otodom.pl/pl/wyniki/sprzedaz/mieszkanie/"
 PAGE_PAUSE = 5  # Sekundy przerwy przed każdym żądaniem, żeby nie obciążyć strony
+
 
 logger = logging.getLogger(__name__)
 
@@ -38,10 +40,10 @@ def build_session() -> requests.Session:
     return session
 
 
-def fetch_page(session: requests.Session, page: int) -> str:
+def fetch_page(session: requests.Session, page: int, city: str) -> str:
     """Pobiera jedną stronę wyników wyszukiwania i zwraca jej HTML."""
     time.sleep(PAGE_PAUSE)
-    url = f"{BASE_URL}slaskie/katowice/katowice/katowice?limit=72&page={page}"
+    url = f"{BASE_URL}slaskie/{city}/{city}/{city}?limit=72&page={page}"
     result = session.get(url, headers=HEADERS, timeout=10)
     result.raise_for_status()
     return result.text
@@ -50,42 +52,50 @@ def fetch_page(session: requests.Session, page: int) -> str:
 def fetch_offers(
     max_pages: int = MAX_PAGES, session: requests.Session | None = None
 ) -> tuple[list[dict], int]:
-    """Pobiera ogłoszenia ze wszystkich stron wyników (JSON `__NEXT_DATA__`)."""
+    """Pobiera ogłoszenia ze wszystkich stron wyników dla miasta `city` (JSON `__NEXT_DATA__`)."""
     logger.info("Start")
     if session is None:
         session = build_session()
     lista_mieszkan: list[dict] = []
     seen_ids: set[str] = set()
+    for city in CITIES:
+        seen_ids_in_city: set[str] = set()
+        first_html = fetch_page(session, 1, city)
+        pagination = get_pagination(first_html)
+        total_pages = pagination["totalPages"]
+        if total_pages > max_pages:
+            logger.warning(
+                f"Otodom podaje {total_pages} stron dla miasta {CITIES[city]}, pobieram tylko {max_pages}."
+            )
+            total_pages = max_pages
 
-    first_html = fetch_page(session, 1)
-    pagination = get_pagination(first_html)
-    total_pages = pagination["totalPages"]
-    if total_pages > max_pages:
-        logger.warning(
-            f"Otodom podaje {total_pages} stron, pobieram tylko {max_pages}."
-        )
-        total_pages = max_pages
+        for page in range(1, total_pages + 1):
+            html = first_html if page == 1 else fetch_page(session, page, city)
+            try:
+                items = get_listing_items(html)
+            except ValueError as e:
+                raise ValueError(
+                    f"Strona {page} dla miasta {city} nie ma __NEXT_DATA__. "
+                    "Możliwe przyczyny: captcha, blokada, zmiana strony Otodom."
+                ) from e
 
-    for page in range(1, total_pages + 1):
-        html = first_html if page == 1 else fetch_page(session, page)
-        try:
-            items = get_listing_items(html)
-        except ValueError as e:
-            raise ValueError(
-                f"Strona {page} nie ma __NEXT_DATA__. "
-                "Możliwe przyczyny: captcha, blokada, zmiana strony Otodom."
-            ) from e
+            for item in items:
+                lista_mieszkan.append(slim_listing_item(item))
+                if item["estate"] == "FLAT":
+                    offer_id = get_listing_id(item)
+                    seen_ids.add(offer_id)
+                    seen_ids_in_city.add(offer_id)
+            logger.info(
+                f"Strona {page}/{total_pages}: {len(items)} ogłoszeń. Miasto: {CITIES[city]}"
+            )
 
-        for item in items:
-            lista_mieszkan.append(slim_listing_item(item))
-            if item["estate"] == "FLAT":
-                seen_ids.add(get_listing_id(item))
-        logger.info(f"Strona {page}/{total_pages}: {len(items)} ogłoszeoń")
-
-    total_items = pagination.get("totalItems")
-    logger.info(f"Pobrano {len(seen_ids)} unikalnych ofert z {total_pages} stron.")
-    if total_items:
+        total_items = pagination.get("totalItems")
         logger.info(
-            f"Otodom deklaruje {total_items} ogłoszeń ({len(seen_ids) / total_items:.2%})"
+            f"Pobrano {len(seen_ids_in_city)} unikalnych ofert z {total_pages} stron dla miasta {CITIES[city]}."
         )
+        if total_items:
+            logger.info(
+                f"Otodom deklaruje {total_items} ogłoszeń ({len(seen_ids_in_city) / total_items:.2%}) dla miasta {CITIES[city]}."
+            )
+    logger.info(f"Pobrano łącznie {len(seen_ids)} ofert.")
     return lista_mieszkan, len(seen_ids)

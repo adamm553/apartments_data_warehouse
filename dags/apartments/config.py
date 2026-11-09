@@ -1,0 +1,3 @@
+CITIES = {
+    "katowice": "Katowice",
+}

@@ -21,8 +21,10 @@ class FakeSession:
 
     def __init__(self, pages: list[str]):
         self.responses = iter(pages)
+        self.urls: list[str] = []
 
     def get(self, url, **kwargs) -> FakeResponse:
+        self.urls.append(url)
         return FakeResponse(next(self.responses))
 
 
@@ -173,3 +175,45 @@ def test_fetch_offers_duplicate_skipped(monkeypatch):
     # Assert
     assert offer_count == 1
     assert {item["slug"].split("-ID")[-1] for item in items} == {"a1"}
+
+
+def test_fetch_page_uses_city_in_url(monkeypatch):
+    """URL tworzy się dla każdego miasta z listy"""
+    session = fake_otodom(monkeypatch, ["<html></html>"])
+    scraping.fetch_page(session, 2, "sosnowiec")
+    assert session.urls == [
+        "https://www.otodom.pl/pl/wyniki/sprzedaz/mieszkanie/slaskie/sosnowiec/sosnowiec/sosnowiec?limit=72&page=2"
+    ]
+
+
+def test_fetch_offers_two_cities(monkeypatch):
+    """Scraper pobiera wszystkie strony każdego miasta z `CITIES`; oferta z dwóch miast liczy się raz."""
+    # Arrange
+    # Podmieniamy CITIES tam, gdzie jest UŻYWANE (scraping), a nie tam, gdzie zdefiniowane (config).
+    monkeypatch.setattr(
+        scraping, "CITIES", {"katowice": "Katowice", "sosnowiec": "Sosnowiec"}
+    )
+    session = fake_otodom(
+        monkeypatch,
+        [
+            results_page(["a1", "a2"], total_pages=2),
+            results_page(["a3"], total_pages=2),
+            results_page(["s1", "a2"], total_pages=1),
+        ],
+    )
+    # Act
+    items, offer_counts = fetch_offers(session=session)
+
+    # Assert
+    assert len(items) == 5
+    assert offer_counts == 4
+    assert len(session.urls) == 3
+    assert session.urls[0].endswith(
+        "slaskie/katowice/katowice/katowice?limit=72&page=1"
+    )
+    assert session.urls[1].endswith(
+        "slaskie/katowice/katowice/katowice?limit=72&page=2"
+    )
+    assert session.urls[2].endswith(
+        "slaskie/sosnowiec/sosnowiec/sosnowiec?limit=72&page=1"
+    )
