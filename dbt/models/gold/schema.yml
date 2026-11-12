@@ -5,18 +5,26 @@ models:
     description: >
       Liczba nowych ofert, czyli takich, które pojawiły się w historii po raz
       pierwszy, w podziale na dzielnicę i dzień. Czyta ze snapshotu
-      `apartments_silver`. Jeden wiersz to jedna para (dzielnica, dzień
+      `apartments_silver`. Jeden wiersz to jedna trójka (miasto, dzielnica, dzień
       pierwszego pojawienia się).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - miasto
+              - dzielnica
+              - najst_data
     columns:
+      - name: miasto
+        description: "Miasto, z którego pochodzi dana oferta."
       - name: dzielnica
-        description: "Dzielnica Katowic z adresu oferty, w wersji z dnia pierwszego pojawienia się oferty."
+        description: "Dzielnica miasta z adresu oferty, w wersji z dnia pierwszego pojawienia się oferty."
       - name: najst_data
         description: "Data pierwszego pojawienia się oferty w historii (najwcześniejsze dbt_valid_from dla danego bk)."
       - name: liczba_ofert
         description: "Liczba ofert, które pojawiły się po raz pierwszy w danym dniu w danej dzielnicy."
         data_tests:
           - not_null
-
   - name: gold_recommended_offers
     description: >
       Nowe oferty spełniające kryteria wyszukiwania, źródło powiadomień na
@@ -39,8 +47,10 @@ models:
         description: "Cena oferty w zł (zaokrąglona do pełnych złotych)."
       - name: powierzchnia
         description: "Powierzchnia mieszkania w m²."
+      - name: miasto
+        description: "Miasto z którego pochodzi dzielnica."
       - name: dzielnica
-        description: "Dzielnica Katowic z adresu oferty."
+        description: "Dzielnica miasta z adresu oferty."
       - name: pierwsza_data_dodania
         description: "Data pierwszego pojawienia się oferty w historii. Po tej kolumnie task send_recommendations wybiera oferty z dnia ds."
   - name: gold_price_changes
@@ -67,7 +77,7 @@ models:
       - name: tytul
         description: "Tytuł oferty z Otodom"
       - name: dzielnica
-        description: "Dzielnica Katowic z adresu oferty."
+        description: "Dzielnica miasta z adresu oferty."
       - name: data_zmiany
         description: data zmiany rekordu w hurtowni.
         data_tests:
@@ -104,14 +114,19 @@ models:
           arguments:
             combination_of_columns:
               - dzien
+              - miasto
               - dzielnica
     columns:
       - name: dzien
         description: "Dzień, na który liczony jest stan rynku."
         data_tests:
           - not_null
+      - name: miasto
+        description: "Miasto, z którego pochodzi oferta"
+        data_tests:
+          - not_null
       - name: dzielnica
-        description: "Dzielnica Katowic z adresu oferty."
+        description: "Dzielnica miasta z adresu oferty."
         data_tests:
           - not_null
       - name: liczba_ofert
