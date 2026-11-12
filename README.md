@@ -23,10 +23,10 @@ stg_apartments            oczyszczony snapshot z bieżącego dnia     [create_st
    ▼  ───────────────────────────── dbt ─────────────────────────────
 apartments_silver         historia ofert (SCD2, snapshot dbt)       [dbt_snapshot]
    │
-   ├──▶ gold_new_offers_by_district   nowe oferty per dzielnica i dzień    [dbt_run]
+   ├──▶ gold_new_offers_by_district   nowe oferty per miasto, dzielnica i dzień [dbt_run]
    ├──▶ gold_recommended_offers       nowe oferty spełniające kryteria     [dbt_run]
    ├──▶ gold_price_changes            zmiany cen ofert                     [dbt_run]
-   ├──▶ gold_median_price_by_district mediana ceny za m² per dzielnica/dzień [dbt_run]
+   ├──▶ gold_median_price_by_district mediana ceny za m² per miasto/dzielnica/dzień [dbt_run]
    ├──▶ gold_time_on_market           mediana czasu wiszenia per dzielnica [dbt_run]
    └──▶ gold_offers_with_break        okresy wystawienia ofert („wyspy”)   [dbt_run]
    │
@@ -87,12 +87,12 @@ Aktualny stan rynku: `SELECT * FROM apartments_silver WHERE dbt_valid_to = '9999
 Poprzednia, ręczna historia jest zachowana jako tabela `apartments_silver_legacy` (kolumny `valid_from`/`valid_to`, typ `date`), nieaktualizowana od 15.10.2026.
 
 ### `gold_new_offers_by_district` (widok, model dbt)
-Liczba ofert, które pojawiły się po raz pierwszy, w podziale na dzielnicę i dzień.
+Liczba ofert, które pojawiły się po raz pierwszy, w podziale na miasto, dzielnicę i dzień. Jeden wiersz = jedna trójka (`miasto`, `dzielnica`, `najst_data`), sprawdzana testem `unique_combination_of_columns`.
 
 ### `gold_recommended_offers` (widok, model dbt)
 Nowe oferty, których aktualna wersja jest nadal pierwszą wersją (niezmienione od pojawienia się) i spełnia kryteria wyszukiwania. Kryteria są zmiennymi dbt (`vars` w `dbt_project.yml`, sekcja „dbt → Struktura”).
 
-Kolumny: `bk`, `tytul`, `cena`, `powierzchnia`, `dzielnica`, `pierwsza_data_dodania`. Widok **nie filtruje po dacie**: filtr `pierwsza_data_dodania = ds` nakłada task `send_recommendations`.
+Kolumny: `bk`, `tytul`, `cena`, `powierzchnia`, `miasto`, `dzielnica`, `pierwsza_data_dodania`. Dzielnice są zmienną per miasto, a warunek porównuje pary: `(miasto, dzielnica) in (('Katowice', 'Dąb'), ...)`, generowane pętlą Jinja (`{% do pary.append(...) %}` i `join`, żeby przecinki były tylko między parami). Dzięki temu dzielnica o tej samej nazwie w innym mieście nie trafi do rekomendacji. Widok **nie filtruje po dacie**: filtr `pierwsza_data_dodania = ds` nakłada task `send_recommendations`.
 
 ### `gold_price_changes` (widok, model dbt)
 Jeden wiersz = jedna zmiana ceny oferty (klucz: `bk` + `data_zmiany`; ta sama oferta może mieć kilka zmian). Liczony z historii `apartments_silver` funkcją okna `lag(cena) over (partition by bk order by dbt_valid_from, dbt_valid_to)`: każda wersja oferty jest porównywana z poprzednią wersją tej samej oferty. `dbt_valid_to` rozstrzyga remis przy wersjach o zerowej długości (dwie wersje z tym samym `dbt_valid_from`, np. po dwóch runach tego samego dnia): wersja `[d, d)` była wcześniejsza. Bez tego Postgres może ułożyć remisujące wiersze w dowolnej kolejności i zwrócić fałszywe zmiany (np. 615 → 650 → 615 tego samego dnia); tak test `unique_combination_of_columns` wykrył błąd 24.10.2026.
@@ -108,11 +108,11 @@ Reguły:
 Widok **nie filtruje po dacie**: trzyma całą historię zmian, a raporty filtrują po `data_zmiany`. Testy: `unique_combination_of_columns` (`bk`, `data_zmiany`), `expression_is_true` (`cena <> poprzednia_cena`), `not_null` na kluczu i cenach. Stan na 23.10.2026: 309 zmian w 277 ofertach, 74% to obniżki, średnio -1,63%.
 
 ### `gold_median_price_by_district` (widok, model dbt)
-Mediana ceny za m² w każdej dzielnicy w każdym dniu historii. Jeden wiersz = jedna para (`dzien`, `dzielnica`).
+Mediana ceny za m² w każdej dzielnicy w każdym dniu historii. Jeden wiersz = jedna trójka (`dzien`, `miasto`, `dzielnica`): nazwy dzielnic mogą się powtarzać w różnych miastach, więc miasto jest częścią klucza (także w teście `unique_combination_of_columns`).
 
 Stan rynku z dnia D to zapytanie **„as of”** (*point-in-time*) na SCD2: wersje ofert, dla których `dbt_valid_from <= D` i `dbt_valid_to > D`. Przedziały są półotwarte, więc w dniu zmiany ceny obowiązuje tylko nowa wersja i każda oferta liczy się w danym dniu najwyżej raz. Dni pochodzą z kalendarza (`generate_series`) od pierwszego do ostatniego `dbt_valid_from` w silverze, a każdy dzień jest łączony z wersjami nierównościami (*range join*). Koniec kalendarza to dzień ostatniego runu, a nie `current_date`: rano przed nocnym runem model nie pokazuje dnia, którego pipeline jeszcze nie widział.
 
-Kolumny: `dzien`, `dzielnica`, `liczba_ofert` (oferty obowiązujące w danym dniu, także bez ceny), `mediana_ceny_m2` (`percentile_cont(0.5)`, zaokrąglona do złotych).
+Kolumny: `dzien`, `miasto`, `dzielnica`, `liczba_ofert` (oferty obowiązujące w danym dniu, także bez ceny), `mediana_ceny_m2` (`percentile_cont(0.5)`, zaokrąglona do złotych).
 
 Reguły:
 - mediana zamiast średniej, bo jest odporna na wartości odstające (udziały w mieszkaniach, całe budynki),
@@ -459,10 +459,10 @@ Wartości zmiennych trzymaj w `dbt/.env` (plik jest ignorowany przez gita) w pos
 | `models/sources.yml` | źródło `otodom.stg_apartments` (ładowane przez Airflow, dbt go nie tworzy) z testami zakresów |
 | `snapshots/apartments_snapshot.yml` → `apartments_silver` | historia ofert (SCD2) |
 | `models/gold/` | modele gold, materializowane jako widoki (`+materialized: view` w `dbt_project.yml`) |
-| `gold_new_offers_by_district` | liczba ofert, które pojawiły się po raz pierwszy, per dzielnica i dzień (`ref('apartments_silver')`, daty jako `dbt_valid_from::date`) |
+| `gold_new_offers_by_district` | liczba ofert, które pojawiły się po raz pierwszy, per miasto, dzielnica i dzień (`ref('apartments_silver')`, daty jako `dbt_valid_from::date`) |
 | `gold_recommended_offers` | nowe, niezmienione oferty spełniające kryteria wyszukiwania (źródło powiadomień) |
 | `gold_price_changes` | zmiany cen ofert z historii SCD2 (funkcja okna `lag`) |
-| `gold_median_price_by_district` | mediana ceny za m² per dzielnica i dzień (kalendarz + zapytanie „as of”); próg liczby ofert: zmienna `median_min_offers` |
+| `gold_median_price_by_district` | mediana ceny za m² per miasto, dzielnica i dzień (kalendarz + zapytanie „as of”); próg liczby ofert: zmienna `median_min_offers` |
 | `gold_time_on_market` | mediana czasu wiszenia zamkniętych ofert per miasto i dzielnica; próg liczby ofert: zmienna `time_on_market_min_offers` |
 | `gold_offers_with_break` | okresy wystawienia ofert (gaps and islands na SCD2); próg przerwy: zmienna `gap_max_days` |
 | `macros/snapshot_get_time.sql` | nadpisuje czas snapshotu datą `run_date` przekazaną z Airflow (`ds`); bez niej używa aktualnego czasu |
@@ -477,7 +477,7 @@ Kryteria rekomendacji są zmiennymi dbt w `dbt_project.yml` (`vars`), a nie wart
 | `recommended_min_price`, `recommended_max_price` | zakres ceny w zł |
 | `recommended_rooms` | liczba pokoi |
 | `recommended_min_area`, `recommended_max_area` | zakres powierzchni w m² |
-| `recommended_districts` | lista dzielnic |
+| `recommended_districts` | słownik: miasto (nazwa jak w kolumnie `miasto`) → lista dzielnic; np. `Katowice: ['Dąb', ...]` |
 
 Jednorazowa zmiana bez edycji pliku: `dbt run --select gold_recommended_offers --vars '{recommended_rooms: 2}'`.
 
