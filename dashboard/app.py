@@ -11,8 +11,8 @@ from data_prep import (
     top_districts_by_offers,
 )
 
-st.set_page_config(page_title="Mieszkania Katowice", layout="wide")
-st.title("Mieszkania w Katowicach")
+st.set_page_config(page_title="Mieszkania Śląsk", layout="wide")
+st.title("Mieszkania Śląsk")
 
 # Dane logowania z dashboard/.streamlit/secrets.toml (rola tylko do odczytu).
 conn = st.connection("neon", type="sql")
@@ -20,6 +20,14 @@ conn = st.connection("neon", type="sql")
 new_offers = conn.query("select * from gold_new_offers_by_district", ttl=3600)
 median_offers = conn.query("select * from gold_median_price_by_district", ttl=3600)
 time_on_market = conn.query("select * from gold_time_on_market", ttl=3600)
+miasto = st.selectbox(
+    label="Wybierz miasto",
+    options=sorted(new_offers["miasto"].unique()),
+)
+
+new_offers = new_offers[new_offers["miasto"] == miasto]
+median_offers = median_offers[median_offers["miasto"] == miasto]
+time_on_market = time_on_market[time_on_market["miasto"] == miasto]
 
 st.header("Nowe oferty per dzielnica")
 
@@ -33,14 +41,17 @@ st.caption(
     "Liczone są tylko oferty, które zniknęły z rynku. "
     "Prawdziwy czas wiszenia ofert może być dłuższy."
 )
-time_on_market_offers = duration_offer_label(time_on_market)
-st.bar_chart(
-    data=time_on_market_offers,
-    x="etykieta",
-    y="mediana_wiszenia_ofert",
-    sort="-mediana_wiszenia_ofert",
-    x_label="Dzielnica (n = liczba zamkniętych ofert)",
-)
+if time_on_market.empty:
+    st.info(f"Za mało zamkniętych ofert w mieście {miasto}, żeby policzyć medianę.")
+else:
+    time_on_market_offers = duration_offer_label(time_on_market)
+    st.bar_chart(
+        data=time_on_market_offers,
+        x="etykieta",
+        y="mediana_wiszenia_ofert",
+        sort="-mediana_wiszenia_ofert",
+        x_label="Dzielnica (n = liczba zamkniętych ofert)",
+    )
 
 st.header("Dzienna mediana ceny za m2 wg. dzielnicy")
 
