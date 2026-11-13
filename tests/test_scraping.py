@@ -33,6 +33,8 @@ def fake_otodom(monkeypatch, pages: list[str]) -> FakeSession:
 
     Blokuje też `build_session`: jeśli test zapomni podać sesję do `fetch_offers`,
     padnie od razu, zamiast po cichu łączyć się z prawdziwym Otodom.
+    Ustawia `CITIES` na jedno miasto, żeby test nie zależał od konfiguracji
+    produkcyjnej; test kilku miast nadpisuje to PO wywołaniu helpera.
     """
 
     def no_real_session():
@@ -40,6 +42,7 @@ def fake_otodom(monkeypatch, pages: list[str]) -> FakeSession:
 
     monkeypatch.setattr(scraping, "build_session", no_real_session)
     monkeypatch.setattr(scraping.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(scraping, "CITIES", {"katowice": "Katowice"})
     return FakeSession(pages)
 
 
@@ -189,10 +192,6 @@ def test_fetch_page_uses_city_in_url(monkeypatch):
 def test_fetch_offers_two_cities(monkeypatch):
     """Scraper pobiera wszystkie strony każdego miasta z `CITIES`; oferta z dwóch miast liczy się raz."""
     # Arrange
-    # Podmieniamy CITIES tam, gdzie jest UŻYWANE (scraping), a nie tam, gdzie zdefiniowane (config).
-    monkeypatch.setattr(
-        scraping, "CITIES", {"katowice": "Katowice", "sosnowiec": "Sosnowiec"}
-    )
     session = fake_otodom(
         monkeypatch,
         [
@@ -200,6 +199,11 @@ def test_fetch_offers_two_cities(monkeypatch):
             results_page(["a3"], total_pages=2),
             results_page(["s1", "a2"], total_pages=1),
         ],
+    )
+    # Podmieniamy CITIES tam, gdzie jest UŻYWANE (scraping), a nie tam, gdzie zdefiniowane (config).
+    # PO helperze: fake_otodom ustawia jedno miasto, a ostatni setattr wygrywa.
+    monkeypatch.setattr(
+        scraping, "CITIES", {"katowice": "Katowice", "sosnowiec": "Sosnowiec"}
     )
     # Act
     items, offer_counts = fetch_offers(session=session)
