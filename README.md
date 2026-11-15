@@ -133,7 +133,7 @@ Kolumny: `miasto`, `dzielnica`, `mediana_wiszenia_ofert` (`percentile_cont(0.5)`
 
 Reguły:
 - tylko oferty **zamknięte** (żadna wersja nie ma `dbt_valid_to` = 9999-12-31; warunek na poziomie oferty w `having`, a nie wersji, bo oferta, która zniknęła i wróciła, ma zamkniętą wersję, a wciąż wisi). Czasu aktywnych ofert nie znamy (dane *cenzurowane prawostronnie*). Zamknięte są dziś oferty, które zniknęły w trakcie zebranej historii, czyli te szybsze, więc mediana jest zaniżona (*selection bias*) i będzie rosła z długością historii,
-- pominięte oferty widoczne od **pierwszego dnia danych ich miasta** (CTE `start_miasta`: `min(dbt_valid_from)::date` per `miasto`; Katowice 02.10.2026, ok. 2000 ofert): to stan rynku w dniu startu scrapowania, a nie nowe oferty. Ich prawdziwy początek jest nieznany (dane *cenzurowane lewostronnie*), więc czas byłby zaniżony. Warunek na poziomie oferty (`min(dbt_valid_from)` po `group by bk`, porównany po joinie z `start_miasta`), bo filtr na wersjach przepuszczałby późniejsze wersje takich ofert. Pierwszy dzień liczony **per miasto**, a nie globalnie: miasto dodane później (Sosnowiec) ma własny pełny load, który przy globalnym minimum trafiłby do mediany i ją zaniżył. Weryfikacja (13.11.2026): przy samych Katowicach wynik identyczny ze starą wersją (EXCEPT w obie strony, 17 = 17 wierszy); test na danych z częścią ofert przemianowanych na fikcyjne miasto pokazał, że nowa wersja pomija jego pierwszy dzień, a stara nie,
+- pominięte oferty widoczne od **pierwszego dnia danych ich miasta** (CTE `start_miasta`: `min(dbt_valid_from)::date` per `miasto`; Katowice 02.10.2026, ok. 2000 ofert): to stan rynku w dniu startu scrapowania, a nie nowe oferty. Ich prawdziwy początek jest nieznany (dane *cenzurowane lewostronnie*), więc czas byłby zaniżony. Warunek na poziomie oferty (`min(dbt_valid_from)` po `group by bk`, porównany po joinie z `start_miasta`), bo filtr na wersjach przepuszczałby późniejsze wersje takich ofert. Pierwszy dzień liczony **per miasto**, a nie globalnie: miasto dodane później (Sosnowiec) ma własny pełny load, który przy globalnym minimum trafiłby do mediany i ją zaniżył. Weryfikacja (13.11.2026): przy samych Katowicach wynik identyczny ze starą wersją (EXCEPT w obie strony, 17 = 17 wierszy). Poprawność dla nowego miasta wynika z konstrukcji warunku (pierwszy dzień liczony per `miasto`); pierwsze zamknięte oferty Sosnowca pojawią się w widoku dopiero po kilku tygodniach,
 - `miasto` i `dzielnica` z `max()` po wersjach oferty: 23 oferty (28.10.2026) zmieniły dzielnicę między wersjami, a grupowanie po niej na poziomie oferty pocięłoby je na kawałki z zaniżonym czasem,
 - pominięte fantomowe klucze (`length(bk) <> 5`), jak w pozostałych modelach na historii: 17 zamkniętych fantomów, każdy z czasem 1 dnia, zaniżało mediany,
 - dzielnice z liczbą zamkniętych ofert poniżej zmiennej dbt `time_on_market_min_offers` (domyślnie 10) są pomijane. Próg jest osobny od `median_min_offers`, bo zamkniętych ofert przybywa z czasem i ten próg warto będzie podnosić niezależnie.
@@ -477,11 +477,12 @@ Kryteria rekomendacji są zmiennymi dbt w `dbt_project.yml` (`vars`), a nie wart
 | Zmienna | Znaczenie |
 |---|---|
 | `recommended_min_price`, `recommended_max_price` | zakres ceny w zł |
-| `recommended_rooms` | liczba pokoi |
 | `recommended_min_area`, `recommended_max_area` | zakres powierzchni w m² |
-| `recommended_districts` | słownik: miasto (nazwa jak w kolumnie `miasto`) → lista dzielnic; np. `Katowice: ['Dąb', ...]` |
+| `recommended_districts` | słownik: miasto (nazwa jak w kolumnie `miasto`) → lista dzielnic; np. `Katowice: ['Dąb', ...]`, `Sosnowiec: ['Pogoń', ...]`. Nazwy kopiować z danych (`select distinct dzielnica ... where miasto = ...`): `in` porównuje całe napisy, więc np. `'Zagórze'` zamiast `'Zagórze Północ'` po cichu nie da żadnej rekomendacji |
 
-Jednorazowa zmiana bez edycji pliku: `dbt run --select gold_recommended_offers --vars '{recommended_rooms: 2}'`.
+Jednorazowa zmiana bez edycji pliku: `dbt run --select gold_recommended_offers --vars '{recommended_max_price: 500000}'`.
+
+Liczba pokoi nie jest kryterium (od 15.11.2026): przy jednym budżecie dla wszystkich miast liczą się cena i powierzchnia, a warunek 3 pokoi odrzucał większość ofert (w silverze 159 z 742 pasujących cenowo i metrażowo). Przy 40-55 m² dominują teraz mieszkania 2-pokojowe.
 
 ### Snapshot `apartments_silver` (SCD2)
 
