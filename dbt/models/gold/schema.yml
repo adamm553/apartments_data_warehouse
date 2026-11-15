@@ -48,7 +48,7 @@ models:
       - name: powierzchnia
         description: "Powierzchnia mieszkania w m²."
       - name: miasto
-        description: "Miasto z którego pochodzi dzielnica."
+        description: "Miasto, z którego pochodzi dzielnica."
       - name: dzielnica
         description: "Dzielnica miasta z adresu oferty."
       - name: pierwsza_data_dodania
@@ -76,6 +76,10 @@ models:
           - not_null
       - name: tytul
         description: "Tytuł oferty z Otodom"
+      - name: miasto
+        description: "Miasto, z którego pochodzi oferta."
+        data_tests:
+          - not_null # wiersz, gdzie miasto = NULL nie pasuje do żadnego miasta.
       - name: dzielnica
         description: "Dzielnica miasta z adresu oferty."
       - name: data_zmiany
