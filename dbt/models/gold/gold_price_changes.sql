@@ -2,6 +2,7 @@ with wersje as (
   select
       bk,
       tytul,
+      miasto,
       dzielnica,
       dbt_valid_from as data_zmiany,
       cena,
