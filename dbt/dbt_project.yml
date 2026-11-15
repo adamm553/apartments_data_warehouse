@@ -46,9 +46,9 @@ vars:
   recommended_max_price: 450000
   recommended_districts:
     Katowice: ['Dąb', 'Osiedle Witosa', 'Giszowiec', 'Osiedle Tysiąclecia', 'Ligota-Panewniki', 'Koszutka', 'Osiedle Paderewskiego-Muchowiec', 'Wełnowiec-Józefowiec', 'Piotrowice-Ochojec', 'Załęska Hałda-Brynów']
+    Sosnowiec: ['Pogoń', 'Zagórze Północ', 'Zagórze Południe', 'Środula', 'Dańdówka', 'Centrum / Śródmieście']
   recommended_min_area: 40
   recommended_max_area: 55
-  recommended_rooms: 3
   median_min_offers: 10
   time_on_market_min_offers: 10
   gap_max_days: 4
