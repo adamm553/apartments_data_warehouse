@@ -6,6 +6,7 @@ import pandas as pd
 from airflow.decorators import dag, task
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from apartments.cleansing import clean_offers
+from apartments.config import CITIES
 from apartments.loading import offers_to_bronze_rows, replace_bronze_day
 from apartments.notifications import notify_success, notify_task_failure, send_telegram
 from apartments.parsing import parse_listing_items
@@ -15,7 +16,7 @@ from apartments.quality import (
     collect_failed_tests,
     format_quality_report,
 )
-from apartments.reports import format_price_drops
+from apartments.reports import format_price_drops, format_recommendations
 from apartments.scraping import fetch_offers
 from apartments.sql_loader import load_sql
 
@@ -108,22 +109,20 @@ def apartment_scrapper():
             SELECT bk, dzielnica
             FROM gold_recommended_offers
             WHERE pierwsza_data_dodania = %(data)s
+            AND miasto = %(miasto)s
             ORDER BY cena / powierzchnia
-            LIMIT 5
+            LIMIT 10
         """
 
-        oferty = hook.get_records(select_sql, parameters={"data": data_uruchomienia})
-        polecane_oferty = [f"Polecane oferty z dnia {data_uruchomienia}:"]
-        if len(oferty) == 0:
-            pusta_wiadomosc = f"Brak polecanych ofert z dnia {data_uruchomienia}"
-            send_telegram(pusta_wiadomosc, chat_ids_variable="telegram_offers_chat_ids")
-        else:
-            for bk, dzielnica in oferty:
-                polecane_oferty.append(
-                    f"{dzielnica} -> https://www.otodom.pl/pl/oferta/ID{bk}"
-                )
-            wiadomosc = "\n".join(polecane_oferty)
-            send_telegram(wiadomosc, chat_ids_variable="telegram_offers_chat_ids")
+        for city in CITIES.values():
+            offers = hook.get_pandas_df(
+                select_sql, parameters={"data": data_uruchomienia, "miasto": city}
+            ).to_dict("records")
+
+            formatted_offers = format_recommendations(data_uruchomienia, offers, city)
+            send_telegram(
+                formatted_offers, chat_ids_variable="telegram_offers_chat_ids"
+            )
 
     @task(trigger_rule="all_done")
     def report_data_quality(**kwargs):
@@ -162,16 +161,20 @@ def apartment_scrapper():
         SELECT * FROM gold_price_changes
         WHERE data_zmiany = %(data)s
         AND roznica_cen_procentowo < 0
+        AND miasto = %(miasto)s
         ORDER BY roznica_cen_procentowo
         LIMIT 10
         """
 
-        offers = hook.get_pandas_df(
-            select_sql, parameters={"data": data_uruchomienia}
-        ).to_dict("records")
+        for city in CITIES.values():
+            offers = hook.get_pandas_df(
+                select_sql, parameters={"data": data_uruchomienia, "miasto": city}
+            ).to_dict("records")
 
-        formatted_offers = format_price_drops(data_uruchomienia, offers)
-        send_telegram(formatted_offers, chat_ids_variable="telegram_offers_chat_ids")
+            formatted_offers = format_price_drops(data_uruchomienia, offers, city)
+            send_telegram(
+                formatted_offers, chat_ids_variable="telegram_offers_chat_ids"
+            )
 
     @task.bash
     def dbt_test_staging() -> str:
