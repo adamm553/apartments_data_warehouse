@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
         "retries": 1,
         "retry_delay": timedelta(minutes=5),
         "on_failure_callback": notify_task_failure,
-        "execution_timeout": timedelta(minutes=20),
+        "execution_timeout": timedelta(minutes=30),
     },
     tags=["etl", "python"],
     on_success_callback=notify_success,
