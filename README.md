@@ -29,6 +29,7 @@ apartments_silver         historia ofert (SCD2, snapshot dbt)       [dbt_snapsho
    ├──▶ gold_median_price_by_district mediana ceny za m² per miasto/dzielnica/dzień [dbt_run]
    ├──▶ gold_time_on_market           mediana czasu wiszenia per dzielnica [dbt_run]
    └──▶ gold_offers_with_break        okresy wystawienia ofert („wyspy”)   [dbt_run]
+          └──▶ gold_market_flow       dzienne wejścia/zejścia ofert i saldo [dbt_run]
    │
    ▼
 testy danych dbt                                                      [dbt_test]
@@ -164,6 +165,32 @@ Weryfikacja (30.10.2026, w Neonie przed przeniesieniem do dbt): 4181 wysp = suma
 
 Testy: `unique_combination_of_columns` (`bk`, `numer_wyspy`), `expression_is_true`: `przerwa is null or przerwa > gap_max_days` (łapie wyspy pocięte za drobno), `(przerwa is null) = (numer_wyspy = 1)`, `czy_aktywna = (koniec_wyspy is null)`; `not_null` na `bk`, `numer_wyspy`, `poczatek_wyspy`, `czy_aktywna`.
 
+### `gold_market_flow` (widok, model dbt)
+Dzienny przepływ ofert: ile weszło na rynek, ile zeszło i saldo. Jeden wiersz = jedna trójka (`miasto`, `dzielnica`, `dzien`), w której było co najmniej jedno zdarzenie. Model czyta `gold_offers_with_break` (wyspy) i `apartments_silver` (miasto, dzielnica, pierwszy dzień miasta).
+
+Kolumny: `miasto`, `dzielnica`, `dzien`, `nowe`, `znikniete`, `saldo` (`nowe - znikniete`).
+
+Budowa (CTE):
+1. `miasta`: jeden wiersz na ofertę (`group by bk`, `max(miasto)`, `max(dzielnica)`). Join wysp bezpośrednio z silverem rozmnożyłby wiersze (*fan-out*: wiele wersji na ofertę),
+2. `start_miasta`: pierwszy dzień danych per miasto (wzorzec z `gold_time_on_market`),
+3. `nowe`: wyspy per `poczatek_wyspy`, bez pierwszego dnia miasta; bez filtra `czy_aktywna` (trwająca wyspa też już weszła na rynek, a filtr zostawiłby tylko oferty, które zdążyły zniknąć),
+4. `znikniete`: zakończone wyspy (`not czy_aktywna`) per `koniec_wyspy`,
+5. `full outer join` po trzech kolumnach ziarna, klucze i liczby w `coalesce`: dzień z samymi zniknięciami (albo samymi wejściami) nie może wypaść, a brakująca strona ma być zerem, a nie `NULL` (inaczej `saldo` byłoby `NULL`).
+
+Decyzje:
+- **obie strony per wyspa:** powrót oferty po przerwie dłuższej niż `gap_max_days` to „wejście”, a każda zakończona wyspa to „zejście”. Gdyby nowe liczyć jak w `gold_new_offers_by_district` (tylko pierwsze pojawienie się oferty), a zniknięcia per wyspa, saldo byłoby systematycznie zaniżone,
+- **zniknięcia z wysp, nie z `dbt_valid_to`:** w silver wersja zamyka się też przy zmianie ceny czy tytułu. Sprawdzenie (21.11.2026): 2929 z 9252 zamkniętych wersji (32%) należało do ofert, które dalej wiszą,
+- **pierwszy dzień miasta wycięty** po stronie wejść (Katowice 02.10.2026: ok. 2100 „nowych” wobec typowych 50-100 dziennie; dane *cenzurowane lewostronnie*). Po stronie zniknięć nic nie trzeba wycinać: pierwszego dnia nic nie może zniknąć.
+
+Ograniczenia (świadomie niezrobione):
+- **ostatnie dni** (*right censoring*): oferta zgubiona w ostatnim runie liczy się jako zniknięta, dopóki nie wróci; po powrocie w ciągu `gap_max_days` jej wyspa się sklei i zniknięcie zniknie z modelu. Liczby z ostatnich ~4 dni są więc zawyżone (21.11.2026: Katowice średnio ok. 108 zniknięć w ostatnich 4 dniach wobec ok. 81 w całej historii). Możliwa poprawka: pomijać zniknięcia z dni późniejszych niż ostatni dzień danych minus `gap_max_days`,
+- **dni bez zdarzeń nie mają wierszy**, w tym dni bez runu scrapera (17-18.10 i 21.10.2026): zniknięcia z tych dni trafiają do pierwszego runu po przerwie, a wykres liniowy połączy sąsiednie dni prostą. Możliwa poprawka: kalendarz z `generate_series` (jak w `gold_median_price_by_district`),
+- w małych dzielnicach to 0-2 zdarzeń dziennie, więc dzienne saldo per dzielnica jest szumem; czytelniejsze jest zsumowanie do miasta albo średnia krocząca (np. 7 dni) po stronie dashboardu.
+
+Weryfikacja (21.11.2026, w Neonie przed przeniesieniem do dbt): suma zniknięć z wysp mniejsza niż liczba zamkniętych wersji nieaktywnych ofert (6323), zgodnie z tym, że wyspa skleja jedną lub więcej wersji.
+
+Testy: `unique_combination_of_columns` (`miasto`, `dzielnica`, `dzien`), `expression_is_true`: `nowe + znikniete > 0` (wiersz powstaje tylko ze zdarzenia), `not_null` na wszystkich kolumnach.
+
 ## Taski DAG-a `apartment_scrapper`
 
 | Task | Opis |
@@ -176,7 +203,7 @@ Testy: `unique_combination_of_columns` (`bk`, `numer_wyspy`), `expression_is_tru
 | `dbt_deps` | `dbt deps`: pobiera paczki dbt (`dbt_utils`) według `package-lock.yml`. |
 | `dbt_test_staging` | `dbt test --store-failures --select source:otodom.stg_apartments --target-path target_staging`: testy stagingu (zakresy, procent `NULL`) **przed** snapshotem. Błąd (`error`) zatrzymuje snapshot, żeby złe dane nie trafiły do historii SCD2. Na początku usuwa stare `run_results.json` z obu katalogów artefaktów, żeby raport jakości nie przeczytał wyników z poprzedniego runu. Artefakty zapisuje do osobnego katalogu `dbt/target_staging/`, bo każda komenda dbt nadpisuje `run_results.json`. |
 | `dbt_snapshot` | `dbt snapshot --vars 'run_date: {{ ds }}'`: aktualizuje historię `apartments_silver`, z datą logiczną runu jako `dbt_valid_from`. |
-| `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`, `gold_price_changes`, `gold_median_price_by_district`, `gold_time_on_market`, `gold_offers_with_break`). |
+| `dbt_run` | `dbt run`: buduje modele gold (`gold_new_offers_by_district`, `gold_recommended_offers`, `gold_price_changes`, `gold_median_price_by_district`, `gold_time_on_market`, `gold_offers_with_break`, `gold_market_flow`). |
 | `dbt_test` | `dbt test --store-failures --exclude source:otodom.stg_apartments`: pozostałe testy danych (snapshot, gold); testy stagingu wykonał już `dbt_test_staging`. Błędne wiersze trafiają do schematu `public_dbt_test__audit`. |
 | `send_recommendations` | Po `dbt_test` (przy błędzie testów rekomendacje nie są wysyłane, raport jakości tak): dla każdego miasta z `CITIES` (pętla po `CITIES.values()`; hook i tekst zapytania tworzone raz przed pętlą, w pętli zmieniają się tylko parametry) pobiera z modelu `gold_recommended_offers` oferty z dnia `ds` i tego miasta (`AND miasto = %(miasto)s`, 10 z najniższą ceną za m²), formatuje je funkcją `reports.format_recommendations` i wysyła osobną wiadomość. `LIMIT` per miasto, a nie wspólny: przy wspólnym limicie większe miasto (Katowice) wypychałoby mniejsze (*starvation*). Gdy brak ofert w mieście, wysyła komunikat „Brak polecanych ofert … dla miasta …”. |
 | `send_price_drops` | Po `dbt_test`, równolegle z `send_recommendations` (przy błędzie testów nie jest wysyłany: błędny test gold może oznaczać błędne dane w `gold_price_changes`): dla każdego miasta z `CITIES` (ten sam wzorzec pętli co `send_recommendations`) pobiera z `gold_price_changes` obniżki z dnia `ds` (`roznica_cen_procentowo < 0`, `AND miasto = %(miasto)s`, 10 największych procentowo), formatuje je funkcją `reports.format_price_drops` i wysyła osobną wiadomość na miasto. |
@@ -468,6 +495,7 @@ Wartości zmiennych trzymaj w `dbt/.env` (plik jest ignorowany przez gita) w pos
 | `gold_median_price_by_district` | mediana ceny za m² per miasto, dzielnica i dzień (kalendarz + zapytanie „as of”); próg liczby ofert: zmienna `median_min_offers` |
 | `gold_time_on_market` | mediana czasu wiszenia zamkniętych ofert per miasto i dzielnica; próg liczby ofert: zmienna `time_on_market_min_offers` |
 | `gold_offers_with_break` | okresy wystawienia ofert (gaps and islands na SCD2); próg przerwy: zmienna `gap_max_days` |
+| `gold_market_flow` | dzienne wejścia i zejścia ofert (na wyspach z `gold_offers_with_break`) oraz saldo per miasto, dzielnica i dzień |
 | `macros/snapshot_get_time.sql` | nadpisuje czas snapshotu datą `run_date` przekazaną z Airflow (`ds`); bez niej używa aktualnego czasu |
 | `migrations/` | jednorazowe skrypty zmian danych (uruchamiane ręcznie w transakcji, przy wstrzymanym DAG-u) |
 
@@ -649,6 +677,8 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 - [x] Model gold: mediana ceny za m² per dzielnica i dzień (`gold_median_price_by_district`, 27.10.2026).
 - [x] Model gold: mediana czasu wiszenia oferty per dzielnica (`gold_time_on_market`, 28.10.2026).
 - [x] Model gold: okresy wystawienia ofert, gaps and islands (`gold_offers_with_break`, 02.11.2026).
+- [x] Model gold: dzienny przepływ ofert, wejścia/zejścia i saldo (`gold_market_flow`, 21.11.2026).
+- [ ] `gold_market_flow`: pomijanie zniknięć z ostatnich `gap_max_days` dni i kalendarz dni bez zdarzeń.
 - [ ] `gold_time_on_market`: oferta zamknięta dopiero po nieobecności dłuższej niż `gap_max_days` (dziś oferta zgubiona w ostatnim runie liczy się jako zamknięta).
 - [x] Dashboard Streamlit na warstwie gold: nowe oferty per dzielnica (27.10.2026).
 - [x] Dashboard: wykres mediany ceny za m² w czasie (28.10.2026).
