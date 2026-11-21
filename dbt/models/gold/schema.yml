@@ -259,3 +259,67 @@ models:
         description: "Czy wyspa trwa nadal (oferta jest obecna w ostatnim runie). Aktywna może być najwyżej ostatnia wyspa oferty."
         data_tests:
           - not_null
+  - name: gold_market_flow
+    description: >
+      Dzienny przepływ ofert per miasto, dzielnica i dzień: ile ofert weszło
+      na rynek, ile z niego zeszło i saldo. Liczony na wyspach z
+      `gold_offers_with_break`, więc krótkie nieobecności (do `gap_max_days`)
+      nie są ani zniknięciem, ani nowym wejściem. Jeden wiersz to jedna trójka
+      (miasto, dzielnica, dzien) z co najmniej jednym zdarzeniem.
+
+      Decyzje i ograniczenia:
+      (1) obie strony per wyspa (symetrycznie): wejście to `poczatek_wyspy`,
+      także powrót oferty po przerwie dłuższej niż `gap_max_days`; zejście to
+      `koniec_wyspy` zakończonej wyspy. Mieszanie definicji (nowa = pierwsze
+      pojawienie, zniknięta = koniec każdej wyspy) zaniżałoby saldo;
+      (2) zniknięcia liczone z wysp, a nie z `dbt_valid_to` w silver: zamknięta
+      wersja to też zmiana ceny albo tytułu (21.11.2026: 2929 z 9252 zamkniętych
+      wersji należało do ofert nadal aktywnych);
+      (3) pominięte wejścia z pierwszego dnia danych każdego miasta (CTE
+      `start_miasta`): to pełny load rynku (~2100 ofert w Katowicach), a nie
+      nowa podaż (dane cenzurowane lewostronnie);
+      (4) ostatnie `gap_max_days` dni NIE są wycięte: część „zniknięć” z tych
+      dni to oferty zgubione w runie, które jeszcze wrócą i wtedy ich wyspa się
+      sklei (dane cenzurowane prawostronnie, liczby z ostatnich dni zmaleją);
+      (5) brak wierszy dla dni bez zdarzeń, w tym dni bez runu scrapera
+      (np. 17–18.10 i 21.10.2026); zniknięcia z tych dni trafiają do
+      pierwszego runu po przerwie;
+      (6) `miasto` i `dzielnica` z `max()` po wersjach oferty, jak w
+      `gold_time_on_market`.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - miasto
+              - dzielnica
+              - dzien
+      # Wiersz powstaje tylko ze zdarzenia (full outer join), więc pusty wiersz oznacza błąd joina.
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression:
+              "nowe + znikniete > 0"
+    columns:
+      - name: miasto
+        description: "Miasto z adresu oferty (wartość z `max()` po wersjach)."
+        data_tests:
+          - not_null
+      - name: dzielnica
+        description: "Dzielnica z adresu oferty (wartość z `max()` po wersjach)."
+        data_tests:
+          - not_null
+      - name: dzien
+        description: "Dzień zdarzenia: początek wyspy (wejście) albo koniec wyspy (zejście, dzień runu, w którym oferty już nie było)."
+        data_tests:
+          - not_null
+      - name: nowe
+        description: "Liczba ofert, które weszły na rynek tego dnia (nowe wyspy, także powroty po przerwie); 0, gdy były tylko zniknięcia."
+        data_tests:
+          - not_null
+      - name: znikniete
+        description: "Liczba ofert, które zeszły z rynku tego dnia (zakończone wyspy); 0, gdy były tylko wejścia."
+        data_tests:
+          - not_null
+      - name: saldo
+        description: "`nowe - znikniete`: dodatnie, gdy podaż w dzielnicy rośnie."
+        data_tests:
+          - not_null
