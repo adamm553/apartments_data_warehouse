@@ -47,6 +47,9 @@ vars:
   recommended_districts:
     Katowice: ['Dąb', 'Osiedle Witosa', 'Giszowiec', 'Osiedle Tysiąclecia', 'Ligota-Panewniki', 'Koszutka', 'Osiedle Paderewskiego-Muchowiec', 'Wełnowiec-Józefowiec', 'Piotrowice-Ochojec', 'Załęska Hałda-Brynów']
     Sosnowiec: ['Pogoń', 'Zagórze Północ', 'Zagórze Południe', 'Środula', 'Dańdówka', 'Centrum / Śródmieście']
+    Ruda Śląska: ['Halemba', 'Czarny Las', 'Godula', 'Wirek', 'Kochłowice']
+    Chorzów: ['Chorzów Stary', 'Chorzów Batory']
+    Siemianowice Śląskie: ['Michałkowice', 'Przełajka', 'Bytków', 'Bańgów']
   recommended_min_area: 40
   recommended_max_area: 55
   median_min_offers: 10
