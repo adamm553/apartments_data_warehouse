@@ -4,5 +4,4 @@ CITIES = {
     "ruda-slaska": "Ruda Śląska",
     "siemianowice-slaskie": "Siemianowice Śląskie",
     "chorzow": "Chorzów",
-    "myslowice": "Mysłowice",
 }
