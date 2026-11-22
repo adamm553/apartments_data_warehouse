@@ -31,7 +31,7 @@ sources:
                   config:
                     severity: error
                     warn_if: ">0"
-                    error_if: ">20"
+                    error_if: ">30"
                     meta:
                       alert: "Cena poza zakresem 100 tys. - 10 mln zł"
               - null_percent_below:
