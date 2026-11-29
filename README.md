@@ -1,10 +1,35 @@
 # Apartments Data Warehouse
 
+🇵🇱 Polski · [🇬🇧 English](README.en.md)
+
 [![Tests](https://github.com/adamm553/apartments_data_warehouse/actions/workflows/tests.yml/badge.svg)](https://github.com/adamm553/apartments_data_warehouse/actions/workflows/tests.yml)
 
 Pipeline ETL, który codziennie pobiera ogłoszenia sprzedaży mieszkań w pięciu miastach Śląska (Katowice, Sosnowiec, Chorzów, Ruda Śląska, Siemianowice Śląskie) z serwisu Otodom, czyści je i przechowuje z pełną historią zmian. Projekt zbudowany w Apache Airflow (ekstrakcja, parsowanie i czyszczenie w Pythonie) i dbt (historia SCD2 i warstwa gold) w architekturze medalionowej (bronze → silver → gold).
 
 > **Uwaga o scrapingu.** Projekt ma charakter edukacyjny. Scraper pobiera wyniki wyszukiwania raz na dobę, z 5-sekundową przerwą między stronami i ograniczoną liczbą ponowień przy błędach, żeby nie obciążać serwisu. Zebrane dane służą wyłącznie do nauki i nie są publikowane ani udostępniane. Przed uruchomieniem sprawdź regulamin Otodom; korzystasz z kodu na własną odpowiedzialność.
+
+![Dashboard Streamlit: nowe oferty, czas wiszenia i mediana ceny za m² per dzielnica](docs/dashboard.png)
+
+## W skrócie
+
+- **Co robi:** co noc Airflow pobiera kilka tysięcy ofert z pięciu miast, ładuje je do Postgresa (Neon), dbt buduje historię zmian (SCD typu 2) i 7 modeli analitycznych, a po runie na Telegram przychodzą polecane oferty i obniżki cen per miasto.
+- **Skala:** ok. 2 miesiące historii (od 02.10.2026), kilka tysięcy ofert z pełną historią wersji, jeden DAG uruchamiany co noc bez ręcznej obsługi.
+- **Testy:** `pytest` dla logiki Pythona (scraping, parsowanie, czyszczenie, raporty) w GitHub Actions oraz testy danych dbt jako bramka przed zapisem historii.
+
+### Najciekawsze problemy i jak je rozwiązałem
+
+| Problem | Rozwiązanie |
+|---|---|
+| Ręcznie pisane SCD2 w SQL-u trzeba było zastąpić dbt bez ryzyka utraty historii. | Obie ścieżki działały równolegle przez kilka dni z testem rekoncyliacji. Rozjazd ujawnił błąd w starej wersji (`UniqueViolation` przy kilku runach jednego dnia), więc przełączenie nastąpiło na danych, a nie na wierze ([Migracje](#migracje)). |
+| Niepełne runy scrapera (06–09.10.2026) „zamknęły” w historii ok. 211 ofert, które po 4 dniach wróciły. | Bramka jakości **przed** snapshotem: sanity check liczby ofert i testy stagingu (`dbt_test_staging`) zatrzymują pipeline. W analizach okresy wystawienia skleja technika *gaps and islands* z progiem przerwy wziętym z rozkładu danych ([`gold_offers_with_break`](#gold_offers_with_break-widok-model-dbt)). |
+| Parser HTML brał ID oferty z pierwszego linku w karcie, który czasem prowadził do innej oferty (fantomowe klucze). | Test długości klucza na stagingu wykrył problem, a scraper przeszedł z HTML-a na JSON `__NEXT_DATA__` z jednoznacznym ID ([Znane ograniczenia](#znane-ograniczenia-i-plany)). |
+| Mediana czasu wiszenia oferty liczona naiwnie jest zaniżona: część ofert nadal wisi, a pierwszy dzień danych to cały rynek, nie nowe oferty. | Cenzurowanie lewo- i prawostronne nazwane wprost i obsłużone w modelach (pierwszy dzień liczony per miasto), a ograniczenia, których nie da się usunąć, opisane przy modelu ([`gold_time_on_market`](#gold_time_on_market-widok-model-dbt)). |
+| Ponowny run tego samego dnia dokładał duplikaty do warstwy bronze. | Ładowanie idempotentne: delete-insert dnia w jednej transakcji ([Taski DAG-a](#taski-dag-a-apartment_scrapper)). |
+| Dodanie miast: pipeline przechodził na zielono, a jedno miasto miało 0 ofert (Otodom nie podaje tam dzielnic). | Wykryte przez porównanie liczb per miasto, miasto wycofane z opisaną decyzją. Wniosek: globalny sanity check nie widzi awarii małej części danych ([Znane ograniczenia](#znane-ograniczenia-i-plany)). |
+
+### Spis treści
+
+[Architektura](#architektura) · [Stack](#stack) · [Model danych](#model-danych) · [Taski DAG-a](#taski-dag-a-apartment_scrapper) · [Struktura kodu](#struktura-kodu) · [Czyszczenie danych](#czyszczenie-danych-staging) · [Uruchomienie](#uruchomienie) · [Dashboard](#dashboard-streamlit) · [dbt](#dbt) · [Testy](#testy) · [Znane cechy danych](#znane-cechy-danych) · [Znane ograniczenia](#znane-ograniczenia-i-plany) · [Roadmapa](#roadmapa)
 
 ## Architektura
 
@@ -65,7 +90,7 @@ Na Telegram trafiają cztery rodzaje wiadomości. Polecane oferty i obniżki (r�
 
 ### `apartments_bronze`
 Codzienny snapshot ofert w surowej postaci (wszystkie kolumny jako tekst).
-- Klucz unikalny: `(bk, data_dodania)`. Ponowne uruchomienie tego samego dnia nadpisuje wiersze (upsert), a nie tworzy duplikatów.
+- Klucz unikalny: `(bk, data_dodania)`. Ponowne uruchomienie tego samego dnia zastępuje wiersze z tego dnia (delete-insert w transakcji, task `load_data`), a nie tworzy duplikatów.
 
 ### `stg_apartments`
 Tabela robocza: oczyszczony snapshot **tylko z bieżącego runu** (typy liczbowe, filtr na miasta z `CITIES`). Nadpisywana przy każdym uruchomieniu.
@@ -232,7 +257,7 @@ dags/
     ├── parsing.py            parsowanie ogłoszeń z JSON-a __NEXT_DATA__ do słowników (surowe wartości)
     ├── cleansing.py          czyszczenie danych do stagingu (tekst → liczby)
     ├── quality.py            checki jakości danych (sanity check liczby ofert)
-    ├── reports.py            treść wiadomości z raportami ofert na Telegram (obniżki cen)
+    ├── reports.py            treść wiadomości z raportami ofert na Telegram (obniżki cen, polecane oferty)
     ├── loading.py            idempotentny zapis do bronze (delete-insert w transakcji)
     ├── sql_loader.py         wczytywanie zapytań z katalogu sql/
     └── sql/                  zapytania SQL warstwy bronze
@@ -559,7 +584,7 @@ Uruchomienie: `dbt test` (w katalogu `dbt/`). Testy sprawdzają dane w bazie, a 
 | `unique` na `bk` z `where: dbt_valid_to = '9999-12-31'` | generic z filtrem | każda oferta ma najwyżej jedną aktualną wersję (odpowiednik `UNIQUE(bk, valid_to)` w ręcznym SCD2) |
 | `tests/assert_bk_unique_current_versions.sql` | singular (własne zapytanie, zwraca błędne wiersze) | to samo co powyżej; przykład testu singular |
 | `unique` na `stg_apartments.bk` | generic, na źródle | każda oferta występuje w stagingu raz. Snapshot wymaga unikalnego `unique_key`; duplikat (np. ta sama oferta w wynikach dwóch miast, gdyby ominęła deduplikację w `parse_listing_items`) mógłby dać dwie aktualne wersje w silverze. Błąd zatrzymuje snapshot |
-| `dbt_utils.accepted_range` na `stg_apartments` (`cena`, `powierzchnia`, `pokoje`) | generic z paczki `dbt_utils`, na **źródle** | zakresy: cena 100 tys.–10 mln zł, powierzchnia 10–250 m², pokoje 1–10. `warn_if: ">0"` (nietypowe oferty, np. udziały, tylko ostrzegają), `error_if: ">20"` (masowe przekroczenie = prawdopodobny błąd parsowania, blokuje). `NULL` przechodzi test (brak wartości to osobny problem) |
+| `dbt_utils.accepted_range` na `stg_apartments` (`cena`, `powierzchnia`, `pokoje`) | generic z paczki `dbt_utils`, na **źródle** | zakresy: cena 100 tys.–10 mln zł, powierzchnia 10–250 m², pokoje 1–10. `warn_if: ">0"` (nietypowe oferty, np. udziały, tylko ostrzegają), `error_if: ">30"` (dla ceny; od 22.11.2026, wcześniej 20) (masowe przekroczenie = prawdopodobny błąd parsowania, blokuje). `NULL` przechodzi test (brak wartości to osobny problem) |
 | `dbt_utils.accepted_range` na `stg_apartments.piętro` | generic, na źródle | -1–10, `severity: error` bez progu: wartość spoza zakresu może wynikać tylko z błędu w `clean_floor` |
 | `null_percent_below` na `stg_apartments` (`cena` < 5%, `powierzchnia` < 2%, `pokoje` < 2%) | własny generic (`tests/generic/null_percent_below.sql`), na źródle | odsetek `NULL` w kolumnie; pojedyncze braki są normalne (np. „zapytaj o cenę”, ok. 1,7% ofert), skok powyżej progu oznacza zmianę strony lub błąd parsera. Przekroczenie = `error`, który zatrzymuje snapshot |
 | `dbt_utils.expression_is_true` `LENGTH(bk) = 5` na `stg_apartments` | generic z `dbt_utils`, na poziomie **tabeli** (na poziomie kolumny `dbt_utils` dokleja nazwę kolumny przed wyrażeniem, więc funkcja na kolumnie nie zadziała) | klucz oferty ma dokładnie 5 znaków (stan na 21.10.2026: wszystkie poprawne ID Otodom, np. `4DjOC`). Inna długość oznacza fantomowy klucz z parsera HTML (patrz „Znane ograniczenia”). `severity: warn`: kilka fantomów dziennie nie blokuje snapshotu, a trafiają do raportu jakości |
@@ -635,7 +660,7 @@ Sygnały są silnie powiązane, ale hipoteza „to oferty deweloperskie” **nie
 
 ## Znane ograniczenia i plany
 
-- **Pierwszy dzień nowego miasta** (Sosnowiec: 13.11.2026; Chorzów, Ruda Śląska i Siemianowice Śląskie: 21.11.2026) to pełny load: wszystkie wiszące oferty trafiają do bazy jednego dnia, więc `gold_new_offers_by_district` pokazuje wtedy skok „nowych ofert”, który nie jest nową podażą (dane *cenzurowane lewostronnie*, jak 02.10.2026 dla Katowic). `gold_time_on_market` pomija ten dzień per miasto; `gold_new_offers_by_district` i `gold_offers_with_break` go nie filtrują, więc ten dzień trzeba pominąć przy interpretacji. Również `gold_recommended_offers` go nie wycina: jeśli dzielnice nowego miasta trafią do `recommended_districts` **przed** jego pierwszym runem, pierwsze powiadomienie dla tego miasta będzie zrzutem pasujących ofert z całego rynku (do `LIMIT`), a nie nowościami. Bezpieczna kolejność: najpierw miasto w `CITIES`, dzielnice po pierwszym runie (jak przy Sosnowcu).
+- **Pierwszy dzień nowego miasta** (Sosnowiec: 13.11.2026; Chorzów, Ruda Śląska i Siemianowice Śląskie: 21.11.2026) to pełny load: wszystkie wiszące oferty trafiają do bazy jednego dnia, więc `gold_new_offers_by_district` pokazuje wtedy skok „nowych ofert”, który nie jest nową podażą (dane *cenzurowane lewostronnie*, jak 02.10.2026 dla Katowic). `gold_time_on_market` i `gold_market_flow` pomijają ten dzień per miasto; `gold_new_offers_by_district` i `gold_offers_with_break` go nie filtrują, więc ten dzień trzeba pominąć przy interpretacji. Również `gold_recommended_offers` go nie wycina: jeśli dzielnice nowego miasta trafią do `recommended_districts` **przed** jego pierwszym runem, pierwsze powiadomienie dla tego miasta będzie zrzutem pasujących ofert z całego rynku (do `LIMIT`), a nie nowościami. Bezpieczna kolejność: najpierw miasto w `CITIES`, dzielnice po pierwszym runie (jak przy Sosnowcu).
 - **Mysłowice bez dzielnic:** Otodom nie podaje dla ofert z Mysłowic poziomu `district` w `location.reverseGeocoding.locations`, a `parse_listing_item` pomija oferty bez dzielnicy (`logger.warning`). Pierwszy run (21.11.2026) pobrał więc 5 stron Mysłowic i nie zapisał żadnej oferty; pipeline przeszedł na zielono, a brak wyszedł dopiero przy porównaniu liczby ofert per miasto (sanity check jest globalny, więc małe miasto z zerem go nie rusza). Miasto usunięte z `CITIES` (22.11.2026). Odrzucona alternatywa: `dzielnica = miasto` przy braku dzielnicy, bo zmieniłaby zachowanie dla wszystkich miast (oferty bez dzielnicy z Katowic, dziś pomijane, weszłyby jako dzielnica „Katowice”) i mieszała medianę miasta z medianami dzielnic.
 - **Próg testu `accepted_range` na `cena` jest absolutny** (`error_if: ">30"`, podniesiony z 20 przy dodaniu kolejnych miast, 22.11.2026): liczba ofert spoza zakresu rośnie z liczbą ofert, więc przy kolejnych miastach może wymagać ponownego podbicia. Lepszy byłby próg procentowy, jak w `null_percent_below`.
 - Do 18.10.2026 scraper kończył na pierwszej stronie bez nowych ID (ok. 35-43 strona). Pierwszy pełny run (20.10.2026) pokazał, że to zatrzymanie gubiło niewiele: z 80 stron wyników pobrano 2184 unikalne oferty (wcześniej ok. 2000-2300), a strony 41-80 zawierały razem ok. 600 artykułów, od ok. 65. strony po 1-3. Historia SCD2 sprzed tej daty ma przez to fałszywe „zniknięcia” ofert z końcowych stron, a analiza przerw (29.10.2026) pokazała, że nie są one pojedyncze. **Incydent 06-09.10.2026:** runy 06, 08 i 09.10 zebrały po ok. 1630-1660 ofert zamiast ok. 2000 (bronze), więc snapshot zamknął 06.10 ok. 211 ofert, które wróciły dopiero 10.10 (przerwa 4 dni). Run 07.10 miał normalną liczbę ofert (2033), ale tylko 8 z tych 211: przesuwające się wyniki i wczesne zatrzymanie sprawiały, że nawet „pełny” run zbierał inny zestaw ofert. Liczba wierszy nie jest więc miarą kompletności. Logi Airflow z tego okresu są już usunięte (retencja), przyczynę ustalono z bronze. Skala w całej historii (do 29.10.2026): 2549 przerw w 1088 ofertach, ponad połowa (1058) trwa 1 dzień (oferta zgubiona w jednym runie), a nietypowy „garb” przy 4 dniach (300 przerw wobec 180 przy 3 dniach) to właśnie ten incydent. Modele liczące czas na historii muszą traktować krótkie przerwy jako ciągłość (np. `gold_time_on_market` liczy `max - min`, a `gold_offers_with_break` skleja przerwy do `gap_max_days` = 4 dni w jedną wyspę).
@@ -681,10 +706,12 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 - [x] Model gold: okresy wystawienia ofert, gaps and islands (`gold_offers_with_break`, 02.11.2026).
 - [x] Model gold: dzienny przepływ ofert, wejścia/zejścia i saldo (`gold_market_flow`, 21.11.2026).
 - [ ] `gold_market_flow`: pomijanie zniknięć z ostatnich `gap_max_days` dni i kalendarz dni bez zdarzeń.
+- [ ] dbt: osobny target/schemat deweloperski (`dev`), żeby testować modele bez przebudowy widoków produkcyjnych.
+- [ ] Dead man's switch: zewnętrzny monitor (np. healthchecks.io) alarmujący, gdy nocny run w ogóle się nie odbył.
 - [ ] `gold_time_on_market`: oferta zamknięta dopiero po nieobecności dłuższej niż `gap_max_days` (dziś oferta zgubiona w ostatnim runie liczy się jako zamknięta).
 - [x] Dashboard Streamlit na warstwie gold: nowe oferty per dzielnica (27.10.2026).
 - [x] Dashboard: wykres mediany ceny za m² w czasie (28.10.2026).
-- [ ] Dashboard: zrzut ekranu w README.
+- [x] Dashboard: zrzut ekranu w README (29.11.2026).
 
 **Etap 4: rozszerzenia (opcjonalne)**
 - [ ] Rynek pierwotny jako drugie źródło danych (część ofert deweloperskich już trafia z wyników wyszukiwania, patrz „Znane cechy danych”).
@@ -694,5 +721,5 @@ Projekt działa lokalnie (Docker Compose); kolejny projekt, od zera w chmurze (A
 
 **Kryteria ukończenia (Definition of Done)**
 - [ ] 3-4 tygodnie nocnych runów bez ręcznej interwencji.
-- [ ] Świeży `git clone` + README → działający pipeline w mniej niż 30 minut.
-- [ ] Efekt widoczny w README (dashboard lub raport).
+- [x] Świeży `git clone` + README → działający pipeline w mniej niż 30 minut (sprawdzone na innym komputerze, listopad 2026).
+- [x] Efekt widoczny w README (zrzut dashboardu).
